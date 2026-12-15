@@ -42,6 +42,29 @@ class ReportGenerator:
         gov_risks: Optional[List[SourceCodeAiRisk]] = None
     ) -> Dict[str, Any]:
         """Generates unified security report data dictionary."""
+        # Derive honest coverage notes from actual module statuses
+        def _mod_note(label: str, mod) -> str:
+            st = getattr(mod, "status", "PENDING") if mod else "PENDING"
+            msg = getattr(mod, "message", None) if mod else None
+            return f"{label}: {st}" + (f" ({msg})" if msg else "")
+
+        coverage_notes = [
+            _mod_note("SAST Static Analysis", scan.module_sast),
+            _mod_note("Secret Scanning", scan.module_secrets),
+            _mod_note("Dependency Audit", scan.module_dependencies),
+            _mod_note("LLM Governance", scan.module_governance),
+            _mod_note("AI Code Review", scan.module_ai_review),
+            _mod_note("DAST Runtime Analysis", scan.module_dast),
+        ]
+        if scan.summary.file_coverage:
+            fc = scan.summary.file_coverage
+            coverage_notes.append(
+                f"File Coverage: {fc.successfully_analyzed_files}/{fc.eligible_files} eligible files analyzed "
+                f"({fc.total_discovered_files} discovered, {fc.skipped_files} skipped, {fc.failed_files} failed)."
+            )
+        if scan.summary.risk_breakdown:
+            coverage_notes.append(f"Risk Scoring Formula: {scan.summary.risk_breakdown.formula}")
+
         report = UnifiedSecurityReport(
             report_id=f"rep-{scan.id}",
             scan_id=scan.id,
@@ -55,23 +78,18 @@ class ReportGenerator:
             compliance_matrix={
                 "OWASP Top 10 2021": f"{sum(1 for f in findings if 'A0' in str(f.cwe_ids))} Issues Flagged",
                 "CWE Top 25": f"{sum(1 for f in findings if any(cwe in ['CWE-89', 'CWE-78', 'CWE-79', 'CWE-502', 'CWE-22', 'CWE-798'] for cwe in f.cwe_ids))} Critical CWEs",
-                "LLM Guardrails / OWASP LLM Top 10": f"{len(gov_risks or [])} AI Security Findings",
-                "DAST Dynamic Vulnerabilities": f"{len(dast_results.alerts) if dast_results else 0} Dynamic Alerts"
+                "LLM Guardrails / OWASP LLM Top 10": f"{len(gov_risks or [])} AI Security Findings ({getattr(scan.module_governance, 'status', 'PENDING')})",
+                "DAST Dynamic Vulnerabilities": f"{len(dast_results.alerts) if dast_results else 0} Dynamic Alerts ({getattr(scan.module_dast, 'status', 'PENDING')})"
             },
             executive_summary=(
                 f"Security assessment conducted for project '{scan.project_name}' on {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}. "
-                f"A total of {len(findings)} security findings were identified ({scan.summary.critical} Critical, "
-                f"{scan.summary.high} High, {scan.summary.medium} Medium, {scan.summary.low} Low). "
+                f"A total of {len(findings)} security findings were recorded "
+                f"(active counts: {scan.summary.critical} Critical, {scan.summary.high} High, "
+                f"{scan.summary.medium} Medium, {scan.summary.low} Low). "
                 f"Primary codebase composition includes {', '.join([l.language for l in scan.languages[:3]]) or 'Multi-language'}. "
-                f"Overall security risk score: {scan.summary.risk_score:.1f}/100."
+                f"Dynamic security risk score: {scan.summary.risk_score:.1f}/100 (Grade: {scan.summary.quality_grade})."
             ),
-            scanner_coverage_notes=[
-                "SAST static scanning completed across all detected source files.",
-                "Secret scanning performed across all commits and files using Gitleaks rules.",
-                "Dependency manifest audit performed against OSV database.",
-                "LLM Governance analyzed prompt safety and source code AI integrations.",
-                "DAST dynamic analysis executed in controlled test mode." if dast_results and dast_results.is_authorized else "DAST dynamic analysis marked as not executed / blocked for unauthorized target."
-            ]
+            scanner_coverage_notes=coverage_notes,
         )
         return report.model_dump()
 
@@ -159,13 +177,21 @@ class ReportGenerator:
         # 2. Executive Summary Box
         story.append(Paragraph("Executive Summary", h2_style))
         summary_text = (
-            f"An end-to-end security assessment was performed for <b>{safe_project}</b>. "
-            f"The assessment evaluated static code security (SAST), secret exposures, dependency vulnerabilities, "
-            f"dynamic application security (DAST), and LLM Governance risks. "
-            f"A total of <b>{len(findings)}</b> findings were identified. "
-            f"Overall Security Risk Score: <b>{scan.summary.risk_score:.1f}/100</b>."
+            f"An assessment was performed for <b>{safe_project}</b>. "
+            f"A total of <b>{len(findings)}</b> findings were recorded "
+            f"(active risk score: <b>{scan.summary.risk_score:.1f}/100</b>, grade: <b>{xml_escape(str(scan.summary.quality_grade))}</b>). "
+            f"DAST status: <b>{xml_escape(str(getattr(scan.module_dast, 'status', 'PENDING')))}</b>; "
+            f"LLM Governance status: <b>{xml_escape(str(getattr(scan.module_governance, 'status', 'PENDING')))}</b>."
         )
         story.append(Paragraph(summary_text, body_style))
+        if scan.summary.file_coverage:
+            fc = scan.summary.file_coverage
+            cov_text = (
+                f"<b>File Coverage:</b> {fc.total_discovered_files} discovered, {fc.eligible_files} eligible, "
+                f"{fc.successfully_analyzed_files} analyzed, {fc.skipped_files} skipped, {fc.failed_files} failed "
+                f"({fc.lines_analyzed:,} lines analyzed in {fc.scan_duration_seconds}s)."
+            )
+            story.append(Paragraph(cov_text, body_style))
         story.append(Spacer(1, 10))
 
         # 3. KPI Metrics Table

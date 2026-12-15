@@ -394,5 +394,9 @@ class Database:
     def user_settings(self):
         return self.get_collection("user_settings")
 
+    @property
+    def finding_feedback(self):
+        return self.get_collection("finding_feedback")
+
 
 db = Database()

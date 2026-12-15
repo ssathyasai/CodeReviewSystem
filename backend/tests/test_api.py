@@ -131,25 +131,51 @@ def test_remediate_and_download_api(tmp_path):
             "project_name": "TestProject",
             "workspace_path": str(workspace),
             "status": "COMPLETED",
-            "summary": {"total_findings": 1, "risk_score": 25.0},
+            "summary": {"total_findings": 1, "critical": 1, "risk_score": 25.0},
+        }
+    )
+    db.findings.insert_one(
+        {
+            "id": f"find-{scan_id}",
+            "scan_id": scan_id,
+            "owner_id": user["id"],
+            "title": "AWS Access Key ID Detected",
+            "description": "Hardcoded key",
+            "severity": "CRITICAL",
+            "category": "Sensitive Data & Secret Exposure",
+            "scanner": "Gitleaks Secret Scanner",
+            "rule_id": "GITLEAKS-AWS-KEY",
+            "file_path": "app.py",
+            "line_number": 1,
+            "code_snippet": "AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'",
+            "status": "APPROVED",
         }
     )
 
-    clean_zip = settings.REPORTS_DIR / f"{scan_id}_production_ready.zip"
+    clean_zip = settings.REPORTS_DIR / f"{scan_id}_remediated.zip"
+    rem_ws = settings.WORKSPACES_DIR / f"{scan_id}_remediated"
+    hist_ws = settings.WORKSPACES_DIR / f"{scan_id}_remediation_history"
     try:
         remed_resp = tc.post(f"/api/scans/{scan_id}/remediate", headers=headers)
         assert remed_resp.status_code == 200
         res_data = remed_resp.json()
         assert res_data["success"] is True
+        assert res_data["status"] == "VERIFIED"
+        assert res_data["fixes_applied_count"] == 1
         assert res_data["risk_score"] == 0.0
+        assert res_data["original_workspace_preserved"] is True
 
         dl_resp = tc.get(f"/api/scans/{scan_id}/download-fixed", headers=headers)
         assert dl_resp.status_code == 200
         assert "zip" in dl_resp.headers.get("content-type", "")
+        assert "_remediated.zip" in dl_resp.headers.get("content-disposition", "")
     finally:
         _cleanup_user_data(user["id"])
         if clean_zip.exists():
             clean_zip.unlink()
+        import shutil
+        shutil.rmtree(rem_ws, ignore_errors=True)
+        shutil.rmtree(hist_ws, ignore_errors=True)
 
 
 def test_per_user_data_isolation(tmp_path):

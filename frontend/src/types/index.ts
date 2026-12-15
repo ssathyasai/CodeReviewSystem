@@ -1,10 +1,31 @@
 export type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO';
 
-export type FindingStatus = 'OPEN' | 'IN_REVIEW' | 'CONFIRMED' | 'FALSE_POSITIVE' | 'RESOLVED';
+export type FindingStatus =
+  | 'OPEN'
+  | 'FIX_SUGGESTED'
+  | 'APPROVED'
+  | 'APPLIED'
+  | 'VERIFIED'
+  | 'FAILED'
+  | 'IGNORED'
+  | 'FALSE_POSITIVE'
+  | 'IN_REVIEW'
+  | 'CONFIRMED'
+  | 'RESOLVED';
 
 export type ScanStatus = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'PARTIALLY_COMPLETED' | 'FAILED' | 'CANCELLED';
 
-export type ModuleStatus = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'BLOCKED' | 'NOT_RUN' | 'SKIPPED';
+export type ModuleStatus =
+  | 'PENDING'
+  | 'RUNNING'
+  | 'COMPLETED'
+  | 'ISSUES_FOUND'
+  | 'FAILED'
+  | 'SKIPPED'
+  | 'NOT_APPLICABLE'
+  | 'QUEUED'
+  | 'BLOCKED'
+  | 'NOT_RUN';
 
 export interface ModuleProgress {
   status: ModuleStatus;
@@ -21,6 +42,30 @@ export interface LanguageStats {
   percentage: number;
 }
 
+export interface FileCoverageSummary {
+  total_discovered_files: number;
+  eligible_files: number;
+  successfully_analyzed_files: number;
+  skipped_files: number;
+  failed_files: number;
+  skip_reasons: Record<string, number>;
+  skipped_file_details: Array<{ path: string; reason: string }>;
+  failed_file_details: Array<{ path: string; error: string }>;
+  lines_analyzed: number;
+  languages: string[];
+  scan_duration_seconds: number;
+}
+
+export interface RiskScoreBreakdown {
+  formula: string;
+  weights: Record<string, number>;
+  active_counts: Record<string, number>;
+  excluded_counts: Record<string, number>;
+  raw_score: number;
+  capped_at: number;
+  final_score: number;
+}
+
 export interface ScanSummary {
   total_findings: number;
   critical: number;
@@ -33,6 +78,31 @@ export interface ScanSummary {
   files_analyzed: number;
   total_lines_of_code: number;
   risk_score: number;
+  risk_breakdown?: RiskScoreBreakdown;
+  quality_grade?: string;
+  file_coverage?: FileCoverageSummary;
+  scan_duration_seconds?: number;
+}
+
+export interface RemediationResponse {
+  success: boolean;
+  status: string;
+  message?: string;
+  scan_id: string;
+  change_id?: string;
+  files_modified: string[];
+  fixes_applied_count: number;
+  applied_finding_ids: string[];
+  verified_finding_ids: string[];
+  failed_finding_ids: string[];
+  verification?: Record<string, any>;
+  quality_grade: string;
+  risk_score: number;
+  risk_breakdown?: RiskScoreBreakdown;
+  finding_counts_by_status?: Record<string, number>;
+  original_workspace_preserved?: boolean;
+  remediated_workspace_path?: string;
+  download_url: string;
 }
 
 export interface Scan {
@@ -43,6 +113,9 @@ export interface Scan {
   branch_or_commit?: string;
   commit_hash?: string;
   workspace_path?: string;
+  remediated_workspace_path?: string;
+  remediation_history?: Array<Record<string, any>>;
+  last_verification?: Record<string, any>;
   status: ScanStatus;
   progress_percentage: number;
   current_stage: string;
@@ -70,6 +143,10 @@ export interface Scan {
   completed_at?: string;
 }
 
+export type ValidationStatus = 'VALIDATED' | 'UNVERIFIED' | 'REJECTED' | 'MANUAL_REVIEW_REQUIRED';
+export type SuggestionSource = 'AI_GENERATED' | 'RULE_BASED' | 'MANUAL_REVIEW_REQUIRED';
+export type FeedbackType = 'HELPFUL' | 'INCORRECT_FIX' | 'FALSE_POSITIVE' | 'NEEDS_CONTEXT';
+
 export interface Finding {
   id: string;
   scan_id: string;
@@ -87,9 +164,16 @@ export interface Finding {
   remediation_guidance?: string;
   suggested_fix?: string;
   confidence: string;
+  language?: string;
+  framework?: string;
   status: FindingStatus;
   is_false_positive: boolean;
+  contextual_false_positive_likely?: boolean;
+  false_positive_reason?: string;
   review_notes?: string;
+  user_feedback?: FeedbackType | string;
+  feedback_comment?: string;
+  feedback_submitted_at?: string;
   created_at: string;
   updated_at: string;
 }
@@ -104,6 +188,11 @@ export interface PatchSuggestion {
   diff_unified: string;
   explanation: string;
   safety_notes: string;
+  applicable_language?: string;
+  applicable_framework?: string;
+  suggestion_source?: SuggestionSource | string;
+  validation_status?: ValidationStatus | string;
+  validation_details?: string[];
   status: 'PENDING' | 'APPROVE' | 'REJECT' | 'MARK_VERIFIED';
 }
 
@@ -117,12 +206,26 @@ export interface AiReviewItem {
   severity: string;
   category: string;
   explanation_simple: string;
+  issue_explanation?: string;
   root_cause: string;
   patch?: PatchSuggestion;
   maintainability_impact: string;
   confidence_score: number;
+  confidence_label?: string;
+  applicable_language?: string;
+  applicable_framework?: string;
+  suggestion_source?: SuggestionSource | string;
+  validation_status?: ValidationStatus | string;
+  validation_details?: string[];
+  human_review_required?: boolean;
+  manual_review_reason?: string;
+  contextual_false_positive_likely?: boolean;
+  false_positive_reason?: string;
   status: 'PENDING' | 'APPROVE' | 'REJECT' | 'MARK_VERIFIED';
   reviewer_comment?: string;
+  user_feedback?: FeedbackType | string;
+  feedback_comment?: string;
+  feedback_submitted_at?: string;
   created_at: string;
 }
 
@@ -247,6 +350,10 @@ export interface FileNode {
   lines?: number;
   extension?: string;
   findings_count: number;
+  analysis_status?: 'ANALYZED' | 'SKIPPED' | 'FAILED';
+  skip_reason?: string;
+  error_detail?: string;
+  is_binary?: boolean;
   severity_breakdown?: {
     total: number;
     critical: number;
@@ -264,6 +371,10 @@ export interface FileItem {
   lines: number;
   extension: string;
   findings_count: number;
+  analysis_status?: 'ANALYZED' | 'SKIPPED' | 'FAILED';
+  skip_reason?: string;
+  error_detail?: string;
+  is_binary?: boolean;
   severity_breakdown?: {
     total: number;
     critical: number;
@@ -271,6 +382,16 @@ export interface FileItem {
     medium: number;
     low: number;
   };
+}
+
+export interface ScanArtifacts {
+  scan_id: string;
+  pdf_available: boolean;
+  json_available: boolean;
+  original_zip_available: boolean;
+  modified_zip_available: boolean;
+  patch_file_available: boolean;
+  patch_count: number;
 }
 
 export interface ScanDirectoryInfo {

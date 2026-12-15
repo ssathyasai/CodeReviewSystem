@@ -210,6 +210,17 @@ _COMPILED_SOURCE_AI_PATTERNS = [
 ]
 
 
+_EXTRA_AI_REDACTION_PATTERNS = [
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"\b(?:A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\b(?:sk-proj-[a-zA-Z0-9_-]{20,160}|sk-ant-[a-zA-Z0-9_-]{20,160}|gsk_[a-zA-Z0-9]{20,100}|sk_live_[0-9a-zA-Z]{16,64}|rk_live_[0-9a-zA-Z]{16,64}|gh[pousr]_[A-Za-z0-9_]{20,100}|github_pat_[A-Za-z0-9_]{20,120})\b"), "[REDACTED_SECRET_KEY]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]{8,}\b"), "[REDACTED_JWT]"),
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}"), "Bearer [REDACTED_TOKEN]"),
+    (re.compile(r"(?i)((?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|redis|amqp)://[^:\s/'\"]+:)([^@\s/'\"]+)(@)"), r"\1[REDACTED_PASSWORD]\3"),
+    (re.compile(r"(?i)(\b(?:aws_secret_access_key|secret_key|api_key|apikey|auth_token|client_secret|access_token|private_key|db_password|password)\s*[:=]\s*['\"])([^'\"]{6,})(['\"])"), r"\1[REDACTED_SECRET]\3"),
+]
+
+
 class GovernanceEngine:
     @classmethod
     def evaluate_text(
@@ -330,15 +341,20 @@ class GovernanceEngine:
 
     @classmethod
     def inspect_source_code_ai_risks(cls, workspace_path: Path, scan_id: str) -> Tuple[List[SourceCodeAiRisk], List[Finding]]:
+        risks, findings, _ = cls.inspect_source_code_ai_risks_with_stats(workspace_path, scan_id)
+        return risks, findings
+
+    @classmethod
+    def inspect_source_code_ai_risks_with_stats(
+        cls, workspace_path: Path, scan_id: str
+    ) -> Tuple[List[SourceCodeAiRisk], List[Finding], int]:
         """
-        Scans project source code to identify AI/LLM integration vulnerabilities:
-        - Unsanitized prompt construction
-        - Exposed model API keys
-        - Insecure code execution on LLM outputs
-        - Missing output guardrails
+        Scans project source code to identify AI/LLM integration vulnerabilities and returns
+        (risks, findings, files_checked).
         """
         risks: List[SourceCodeAiRisk] = []
         findings: List[Finding] = []
+        files_checked = 0
 
         for root, dirs, files in os.walk(workspace_path):
             dirs[:] = [d for d in dirs if d not in IGNORED_GOV_DIRS and not d.startswith(".")]
@@ -361,6 +377,7 @@ class GovernanceEngine:
                         lines = f.read().splitlines()
                 except Exception:
                     continue
+                files_checked += 1
 
                 for line_idx, line in enumerate(lines, start=1):
                     if not line or len(line) > 2000:
@@ -397,12 +414,16 @@ class GovernanceEngine:
                                 confidence="HIGH"
                             ))
 
-        return risks, findings
+        return risks, findings, files_checked
 
     @classmethod
     def sanitize_code_for_ai(cls, code_content: str) -> str:
-        """Sanitizes code by redacting sensitive secrets before sending to external LLMs."""
+        """Sanitizes code by redacting sensitive secrets and PII before sending to external LLMs."""
+        if not code_content:
+            return ""
         sanitized = code_content
+        for pattern, replacement in _EXTRA_AI_REDACTION_PATTERNS:
+            sanitized = pattern.sub(replacement, sanitized)
         for entity in SENSITIVE_ENTITY_PATTERNS:
             sanitized = re.sub(entity["regex"], entity["redact"], sanitized)
         return sanitized

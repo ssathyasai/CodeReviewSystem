@@ -1,13 +1,16 @@
 import axios from 'axios';
 import type {
+  AiReviewItem,
+  AiReviewSummary,
   AuthResponse,
   DashboardMetrics,
   Finding,
   FindingStatus,
   GovernanceAuditEvent,
   GovernanceEvalResult,
+  RemediationResponse,
   Scan,
-  AiReviewSummary,
+  ScanArtifacts,
   ScanDirectoryInfo,
   UserAccount,
 } from '../types';
@@ -137,8 +140,16 @@ export const ApiService = {
     return res.data;
   },
 
-  async getScanFileContent(scanId: string, filePath: string): Promise<{ file_path: string; content?: string; lines?: number; truncated?: boolean }> {
+  async getScanFileContent(
+    scanId: string,
+    filePath: string
+  ): Promise<{ file_path: string; content?: string | null; lines?: number; truncated?: boolean; is_binary?: boolean; skip_reason?: string }> {
     const res = await api.get(`/scans/${scanId}/files/content`, { params: { file_path: filePath } });
+    return res.data;
+  },
+
+  async rescanProject(scanId: string) {
+    const res = await api.post(`/scans/${scanId}/rescan`);
     return res.data;
   },
 
@@ -185,11 +196,27 @@ export const ApiService = {
     return res.data;
   },
 
-  async updateFindingStatus(scanId: string, findingId: string, newStatus: FindingStatus, notes?: string) {
+  async updateFindingStatus(
+    scanId: string,
+    findingId: string,
+    newStatus: FindingStatus,
+    notes?: string,
+    feedbackType?: string
+  ) {
     const form = new FormData();
     form.append('new_status', newStatus);
     if (notes) form.append('notes', notes);
+    if (feedbackType) form.append('feedback_type', feedbackType);
     const res = await api.post(`/scans/${scanId}/findings/${findingId}/status`, form);
+    return res.data;
+  },
+
+  async submitFindingFeedback(
+    scanId: string,
+    findingId: string,
+    payload: { feedback_type: string; comment?: string; mark_false_positive?: boolean }
+  ) {
+    const res = await api.post(`/scans/${scanId}/findings/${findingId}/feedback`, payload);
     return res.data;
   },
 
@@ -199,15 +226,45 @@ export const ApiService = {
     return res.data;
   },
 
-  async applyReviewAction(scanId: string, recId: string, action: string, comment?: string) {
+  async applyReviewAction(
+    scanId: string,
+    recId: string,
+    action: string,
+    comment?: string,
+    feedbackType?: string
+  ) {
     const form = new FormData();
     form.append('action', action);
     if (comment) form.append('comment', comment);
+    if (feedbackType) form.append('feedback_type', feedbackType);
     const res = await api.post(`/scans/${scanId}/reviews/${recId}/action`, form);
     return res.data;
   },
 
-  // DAST
+  async revalidateRecommendation(
+    scanId: string,
+    recId: string
+  ): Promise<{ status: string; recommendation: AiReviewItem }> {
+    const res = await api.post(`/scans/${scanId}/reviews/${recId}/revalidate`);
+    return res.data;
+  },
+
+  async getScanArtifacts(scanId: string): Promise<ScanArtifacts> {
+    const res = await api.get(`/scans/${scanId}/artifacts`);
+    return res.data;
+  },
+
+  async downloadOriginalZip(scanId: string, projectName?: string) {
+    const res = await api.get(`/scans/${scanId}/download-original`, { responseType: 'blob' });
+    const safeName = (projectName || scanId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    triggerBlobDownload(res.data, `${safeName}_original.zip`);
+  },
+
+  async downloadPatchFile(scanId: string, projectName?: string) {
+    const res = await api.get(`/scans/${scanId}/download-patch`, { responseType: 'blob' });
+    const safeName = (projectName || scanId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    triggerBlobDownload(res.data, `${safeName}_fixes.patch`);
+  },
   async getDastResults(scanId: string) {
     const res = await api.get(`/scans/${scanId}/dast`);
     return res.data;
@@ -272,9 +329,22 @@ export const ApiService = {
     triggerBlobDownload(res.data, `Security_Report_${safeName}.json`);
   },
 
-  // Production Remediation
-  async remediateScan(scanId: string): Promise<{ success: boolean; fixes_applied_count: number; files_modified: string[]; quality_grade: string; risk_score: number; download_url: string }> {
-    const res = await api.post(`/scans/${scanId}/remediate`);
+  // Remediation, Verification & Rollback
+  async remediateScan(
+    scanId: string,
+    payload?: { finding_ids?: string[]; recommendation_ids?: string[] }
+  ): Promise<RemediationResponse> {
+    const res = await api.post(`/scans/${scanId}/remediate`, payload || {});
+    return res.data;
+  },
+
+  async getRemediationHistory(scanId: string) {
+    const res = await api.get(`/scans/${scanId}/remediate/history`);
+    return res.data;
+  },
+
+  async rollbackRemediation(scanId: string, changeId?: string) {
+    const res = await api.post(`/scans/${scanId}/remediate/rollback`, changeId ? { change_id: changeId } : {});
     return res.data;
   },
 
@@ -283,7 +353,7 @@ export const ApiService = {
       responseType: 'blob',
     });
     const safeName = (projectName || 'codebase').replace(/[^a-zA-Z0-9_-]/g, '_');
-    triggerBlobDownload(res.data, `${safeName}_production_ready.zip`);
+    triggerBlobDownload(res.data, `${safeName}_remediated.zip`);
   },
 
   // System Settings

@@ -3,27 +3,33 @@ import { Loader2 } from 'lucide-react';
 import './index.css';
 import { Sidebar } from './components/Sidebar';
 import { TopNav } from './components/TopNav';
+import { ToastProvider } from './components/Toast';
 import { AuthView } from './views/AuthView';
+import { DashboardView } from './views/DashboardView';
 import { NewScanView } from './views/NewScanView';
+import { ProjectsView } from './views/ProjectsView';
+import { ScanHistoryView } from './views/ScanHistoryView';
 import { ReportsView } from './views/ReportsView';
 import { SettingsView } from './views/SettingsView';
 import { ApiService, getAuthToken, setAuthToken } from './services/api';
 import type { UserAccount } from './types';
 
-type ViewId = 'new-scan' | 'reports' | 'settings';
+type ViewId = 'dashboard' | 'new-scan' | 'projects' | 'scan-history' | 'reports' | 'settings';
 
 function App() {
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [currentView, setCurrentView] = useState<ViewId>('new-scan');
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
+  const [scanPhase, setScanPhase] = useState<'input' | 'running' | 'results'>('input');
   const [isNavOpen, setIsNavOpen] = useState<boolean>(true);
-  const [uiZoom, setUiZoom] = useState<number>(105);
+  const [uiZoom, setUiZoom] = useState<number>(100);
 
   useEffect(() => {
     ApiService.setUnauthorizedHandler(() => {
       setCurrentUser(null);
       setActiveScanId(null);
+      setScanPhase('input');
       setCurrentView('new-scan');
     });
 
@@ -47,6 +53,7 @@ function App() {
   const handleAuthenticated = (user: UserAccount) => {
     setCurrentUser(user);
     setActiveScanId(null);
+    setScanPhase('input');
     setCurrentView('new-scan');
   };
 
@@ -54,15 +61,19 @@ function App() {
     await ApiService.logout();
     setCurrentUser(null);
     setActiveScanId(null);
+    setScanPhase('input');
     setCurrentView('new-scan');
   };
 
-  const handleNavigate = (view: string, scanId?: string) => {
+  const handleNavigate = (view: string, scanId?: string | null) => {
     setCurrentView(view as ViewId);
-    if (scanId) setActiveScanId(scanId);
+    if (scanId !== undefined) {
+      setActiveScanId(scanId);
+      if (!scanId) setScanPhase('input');
+    }
   };
 
-  const handleSelectScanFromReports = (scanId: string) => {
+  const handleOpenScanResults = (scanId: string) => {
     setActiveScanId(scanId);
     setCurrentView('new-scan');
   };
@@ -70,8 +81,8 @@ function App() {
   if (authChecking) {
     return (
       <div className="h-screen bg-[#F8FAFC] flex items-center justify-center">
-        <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-600">
-          <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+        <div className="flex items-center gap-2.5 text-sm font-semibold text-[#64748B]">
+          <Loader2 className="w-5 h-5 animate-spin text-[#2563EB]" />
           <span>Verifying session...</span>
         </div>
       </div>
@@ -84,12 +95,38 @@ function App() {
 
   const renderContent = () => {
     switch (currentView) {
+      case 'dashboard':
+        return (
+          <DashboardView
+            key={`${currentUser.id}-dashboard`}
+            onSelectScan={handleOpenScanResults}
+            onStartNewScan={() => handleNavigate('new-scan', null)}
+          />
+        );
       case 'new-scan':
         return (
           <NewScanView
             key={currentUser.id}
             activeScanId={activeScanId}
             onScanChange={(scanId) => setActiveScanId(scanId || null)}
+            onNavigateView={handleNavigate}
+            onPhaseChange={setScanPhase}
+          />
+        );
+      case 'projects':
+        return (
+          <ProjectsView
+            key={`${currentUser.id}-projects`}
+            onSelectScan={handleOpenScanResults}
+            onStartNewScan={() => handleNavigate('new-scan', null)}
+          />
+        );
+      case 'scan-history':
+        return (
+          <ScanHistoryView
+            key={`${currentUser.id}-history`}
+            activeScanId={activeScanId}
+            onSelectScan={handleOpenScanResults}
           />
         );
       case 'reports':
@@ -97,7 +134,7 @@ function App() {
           <ReportsView
             key={`${currentUser.id}-reports`}
             activeScanId={activeScanId}
-            onSelectScan={handleSelectScanFromReports}
+            onSelectScan={handleOpenScanResults}
           />
         );
       case 'settings':
@@ -107,41 +144,43 @@ function App() {
           <NewScanView
             activeScanId={activeScanId}
             onScanChange={(scanId) => setActiveScanId(scanId)}
+            onNavigateView={handleNavigate}
+            onPhaseChange={setScanPhase}
           />
         );
     }
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#F8FAFC]">
-      {/* Collapsible Sidebar - Only 3 views: New Scan, Reports, Settings */}
-      <Sidebar
-        currentView={currentView}
-        onNavigate={handleNavigate}
-        activeScanId={activeScanId}
-        isOpen={isNavOpen}
-        onClose={() => setIsNavOpen(false)}
-      />
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <TopNav
+    <ToastProvider>
+      <div className="flex h-screen overflow-hidden bg-[#F8FAFC]">
+        <Sidebar
           currentView={currentView}
           onNavigate={handleNavigate}
-          user={currentUser}
-          onLogout={handleLogout}
-          isNavOpen={isNavOpen}
-          onToggleNav={() => setIsNavOpen((open) => !open)}
-          uiZoom={uiZoom}
-          onZoomChange={setUiZoom}
+          activeScanId={activeScanId}
+          isOpen={isNavOpen}
+          onClose={() => setIsNavOpen(false)}
         />
 
-        {/* Scrollable Page Content */}
-        <main className="flex-1 overflow-y-auto">
-          <div style={{ zoom: uiZoom / 100 }}>{renderContent()}</div>
-        </main>
+        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+          <TopNav
+            currentView={currentView}
+            isViewingResults={currentView === 'new-scan' && scanPhase === 'results'}
+            onNavigate={handleNavigate}
+            user={currentUser}
+            onLogout={handleLogout}
+            isNavOpen={isNavOpen}
+            onToggleNav={() => setIsNavOpen((open) => !open)}
+            uiZoom={uiZoom}
+            onZoomChange={setUiZoom}
+          />
+
+          <main className="flex-1 overflow-y-auto">
+            <div style={{ zoom: uiZoom / 100 }}>{renderContent()}</div>
+          </main>
+        </div>
       </div>
-    </div>
+    </ToastProvider>
   );
 }
 

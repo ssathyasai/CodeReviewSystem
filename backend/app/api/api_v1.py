@@ -7,12 +7,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
 
 from backend.app.config import settings
 from backend.app.db.mongo import db
-from backend.app.models.ai_review import ReviewActionEnum
+from backend.app.models.ai_review import FeedbackTypeEnum, ReviewActionEnum
 from backend.app.models.finding import Finding, FindingStatusEnum
 from backend.app.models.governance import (
     GovernanceEvaluationRequest,
@@ -47,8 +47,19 @@ from backend.app.services.dast_engine import DastEngine
 from backend.app.services.github_service import GitHubSecurityError, GitHubService
 from backend.app.services.governance_engine import GovernanceEngine
 from backend.app.services.orchestrator import ScanOrchestrator
+from backend.app.services.recommendation_validator import (
+    build_real_unified_diff,
+    detect_language_and_framework,
+    validate_patch_recommendation,
+)
 from backend.app.services.remediation_service import RemediationService
 from backend.app.services.report_generator import ReportGenerator
+from backend.app.services.sast_engine import (
+    IGNORED_EXTENSIONS,
+    IGNORED_FILENAMES,
+    IGNORED_SCAN_DIRS,
+    MAX_SCAN_FILE_BYTES,
+)
 
 router = APIRouter()
 
@@ -340,6 +351,81 @@ async def scan_github_repository(
     }
 
 
+@router.post("/scans/{scan_id}/rescan", tags=["Scans"])
+async def rescan_project(
+    scan_id: str,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Triggers a fresh scan using the same project source and configuration."""
+    orig_scan = _get_owned_scan_or_404(scan_id, current_user["id"])
+    new_scan_id = f"scan-{uuid.uuid4().hex[:8]}"
+    new_workspace = settings.WORKSPACES_DIR / new_scan_id
+    cfg_dict = orig_scan.get("config") or {}
+    config = ScanModulesConfig(**cfg_dict) if isinstance(cfg_dict, dict) else ScanModulesConfig()
+    input_type = orig_scan.get("input_type", InputTypeEnum.ZIP.value)
+    source_id = orig_scan.get("source_identifier", "")
+
+    if input_type == InputTypeEnum.GITHUB.value and source_id:
+        new_scan = Scan(
+            id=new_scan_id,
+            owner_id=current_user["id"],
+            project_name=orig_scan.get("project_name", "Repository"),
+            input_type=InputTypeEnum.GITHUB,
+            source_identifier=source_id,
+            branch_or_commit=orig_scan.get("branch_or_commit") or "default",
+            workspace_path=str(new_workspace),
+            config=config,
+            status=ScanStatusEnum.QUEUED,
+            current_stage="Re-cloning GitHub repository...",
+        )
+        db.scans.insert_one(new_scan.model_dump())
+
+        async def _async_reclone():
+            try:
+                clone_info = await asyncio.to_thread(
+                    GitHubService.clone_repository,
+                    repo_url=source_id,
+                    target_dir=new_workspace,
+                    branch=orig_scan.get("branch_or_commit") if orig_scan.get("branch_or_commit") != "default" else None,
+                )
+                db.scans.update_one({"id": new_scan_id}, {"$set": {"commit_hash": clone_info.get("commit_sha")}})
+                await ScanOrchestrator.run_analysis_pipeline(new_scan_id, new_workspace)
+            except Exception as e:
+                db.scans.update_one({"id": new_scan_id}, {"$set": {
+                    "status": ScanStatusEnum.FAILED.value,
+                    "current_stage": f"Rescan failed: {e}",
+                    "error_message": str(e),
+                }})
+
+        background_tasks.add_task(_async_reclone)
+    else:
+        orig_ws_str = orig_scan.get("workspace_path")
+        if not orig_ws_str or not Path(orig_ws_str).exists():
+            raise HTTPException(status_code=400, detail="Original workspace is no longer available to rescan.")
+        shutil.copytree(orig_ws_str, new_workspace)
+        new_scan = Scan(
+            id=new_scan_id,
+            owner_id=current_user["id"],
+            project_name=orig_scan.get("project_name", "Project"),
+            input_type=InputTypeEnum.ZIP,
+            source_identifier=source_id,
+            workspace_path=str(new_workspace),
+            config=config,
+            status=ScanStatusEnum.QUEUED,
+            current_stage="Queued for rescan...",
+        )
+        db.scans.insert_one(new_scan.model_dump())
+        background_tasks.add_task(ScanOrchestrator.run_analysis_pipeline, new_scan_id, new_workspace)
+
+    return {
+        "status": "SUCCESS",
+        "message": "Rescan initiated.",
+        "scan_id": new_scan_id,
+        "project_name": orig_scan.get("project_name"),
+    }
+
+
 @router.get("/scans", tags=["Scans"])
 async def list_scans(
     status: Optional[str] = Query(None),
@@ -433,9 +519,20 @@ async def get_scan_directory(scan_id: str, current_user: Dict[str, Any] = Depend
             "severity_breakdown": file_info.get("severity_breakdown", {})
         })
 
+    failed_map = {
+        (item.get("path") or "").replace("\\", "/"): item.get("error", "Analysis error")
+        for item in ((scan.get("summary") or {}).get("file_coverage") or {}).get("failed_file_details", [])
+        if isinstance(item, dict)
+    }
+    skipped_map = {
+        (item.get("path") or "").replace("\\", "/"): item.get("reason", "Skipped")
+        for item in ((scan.get("summary") or {}).get("file_coverage") or {}).get("skipped_file_details", [])
+        if isinstance(item, dict)
+    }
+
     # 1. Walk workspace if on disk
     if workspace_path and workspace_path.exists():
-        excluded_dirs = {".git", ".svn", "__pycache__", "node_modules", ".venv", "venv", ".idea", ".vscode"}
+        excluded_dirs = {".git", ".svn"} | IGNORED_SCAN_DIRS
         for root, dirs, files in os.walk(workspace_path):
             dirs[:] = [d for d in dirs if d not in excluded_dirs]
             for file_name in files:
@@ -444,9 +541,26 @@ async def get_scan_directory(scan_id: str, current_user: Dict[str, Any] = Depend
                     rel_p = str(full_path.relative_to(workspace_path)).replace("\\", "/")
                     size_b = full_path.stat().st_size
                     ext = full_path.suffix.lower()
+                    is_binary = ext in IGNORED_EXTENSIONS
+
+                    skip_reason = skipped_map.get(rel_p)
+                    if not skip_reason:
+                        if file_name in IGNORED_FILENAMES or file_name.endswith((".min.js", ".min.css")):
+                            skip_reason = "lockfile_or_minified"
+                        elif is_binary:
+                            skip_reason = "binary_or_media_extension"
+                        elif size_b > MAX_SCAN_FILE_BYTES:
+                            skip_reason = "exceeds_max_file_size"
+
+                    if rel_p in failed_map:
+                        analysis_status = "FAILED"
+                    elif skip_reason:
+                        analysis_status = "SKIPPED"
+                    else:
+                        analysis_status = "ANALYZED"
 
                     lines_cnt = 0
-                    if size_b < 500000:
+                    if not is_binary and size_b < 500000:
                         try:
                             with open(full_path, "r", encoding="utf-8", errors="ignore") as fp:
                                 lines_cnt = sum(1 for _ in fp)
@@ -461,7 +575,11 @@ async def get_scan_directory(scan_id: str, current_user: Dict[str, Any] = Depend
                         "lines": lines_cnt,
                         "extension": ext,
                         "findings_count": f_findings["total"],
-                        "severity_breakdown": f_findings
+                        "severity_breakdown": f_findings,
+                        "analysis_status": analysis_status,
+                        "skip_reason": skip_reason,
+                        "error_detail": failed_map.get(rel_p),
+                        "is_binary": is_binary,
                     }
                     files_list.append(file_info)
                     insert_into_tree(tree, rel_p.split("/"), file_info)
@@ -536,13 +654,37 @@ async def get_scan_file_content(
     if not target_file.exists() or not target_file.is_file():
         raise HTTPException(status_code=404, detail=f"File '{file_path}' not found in workspace.")
 
+    ext = target_file.suffix.lower()
+    if ext in IGNORED_EXTENSIONS:
+        return {
+            "file_path": file_path,
+            "is_binary": True,
+            "skip_reason": "binary_or_media_extension",
+            "content": None,
+            "lines": 0,
+        }
+
+    try:
+        with open(target_file, "rb") as bf:
+            sample = bf.read(4096)
+        if b"\x00" in sample:
+            return {
+                "file_path": file_path,
+                "is_binary": True,
+                "skip_reason": "binary_content_detected",
+                "content": None,
+                "lines": 0,
+            }
+    except Exception:
+        pass
+
     if target_file.stat().st_size > 200000:
-        return {"file_path": file_path, "truncated": True, "content": "File is too large for inline preview."}
+        return {"file_path": file_path, "truncated": True, "is_binary": False, "content": "File is too large for inline preview."}
 
     try:
         with open(target_file, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
-        return {"file_path": file_path, "content": content, "lines": len(content.splitlines())}
+        return {"file_path": file_path, "is_binary": False, "content": content, "lines": len(content.splitlines())}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to read file: {str(e)}")
 
@@ -611,28 +753,133 @@ async def get_all_findings(
     return {"total": len(findings), "findings": findings}
 
 
+class FindingFeedbackRequest(BaseModel):
+    feedback_type: FeedbackTypeEnum
+    comment: Optional[str] = None
+    mark_false_positive: Optional[bool] = None
+
+
 @router.post("/scans/{scan_id}/findings/{finding_id}/status", tags=["Findings"])
 async def update_finding_status(
     scan_id: str,
     finding_id: str,
     new_status: FindingStatusEnum = Form(...),
     notes: Optional[str] = Form(None),
+    feedback_type: Optional[FeedbackTypeEnum] = Form(None),
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Updates status of a finding (e.g. FALSE_POSITIVE, CONFIRMED, RESOLVED)."""
+    """Updates status of a finding (VERIFIED requires an automated verification check)."""
     _get_owned_scan_or_404(scan_id, current_user["id"])
+    if new_status == FindingStatusEnum.VERIFIED:
+        raise HTTPException(
+            status_code=400,
+            detail="Findings can only be marked VERIFIED after a post-remediation verification check passes.",
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    is_fp = new_status == FindingStatusEnum.FALSE_POSITIVE
     update_data: Dict[str, Any] = {
         "status": new_status.value,
-        "is_false_positive": (new_status == FindingStatusEnum.FALSE_POSITIVE),
-        "updated_at": datetime.now(timezone.utc).isoformat()
+        "is_false_positive": is_fp,
+        "updated_at": now_iso,
     }
     if notes:
         update_data["review_notes"] = notes
+        if is_fp:
+            update_data["false_positive_reason"] = notes
+            update_data["feedback_comment"] = notes
+    if feedback_type is not None:
+        update_data["user_feedback"] = feedback_type.value
+        update_data["feedback_submitted_at"] = now_iso
+    elif is_fp:
+        update_data["user_feedback"] = FeedbackTypeEnum.FALSE_POSITIVE.value
+        update_data["feedback_submitted_at"] = now_iso
 
     res = db.findings.update_one({"id": finding_id, "scan_id": scan_id}, {"$set": update_data})
     if res.modified_count == 0:
         raise HTTPException(status_code=404, detail="Finding not found.")
-    return {"status": "SUCCESS", "message": f"Finding status updated to {new_status.value}"}
+
+    metrics, _ = RemediationService._recompute_scan_metrics(scan_id)
+    return {
+        "status": "SUCCESS",
+        "message": f"Finding status updated to {new_status.value}",
+        "risk_score": metrics["risk_score"],
+        "risk_breakdown": metrics["risk_breakdown"],
+    }
+
+
+@router.post("/scans/{scan_id}/findings/{finding_id}/feedback", tags=["Findings"])
+async def submit_finding_feedback(
+    scan_id: str,
+    finding_id: str,
+    payload: FindingFeedbackRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Records developer feedback on a finding or false-positive triage decision."""
+    _get_owned_scan_or_404(scan_id, current_user["id"])
+    finding = db.findings.find_one({"id": finding_id, "scan_id": scan_id})
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found.")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    mark_fp = (
+        payload.mark_false_positive
+        if payload.mark_false_positive is not None
+        else payload.feedback_type == FeedbackTypeEnum.FALSE_POSITIVE
+    )
+
+    update_data: Dict[str, Any] = {
+        "user_feedback": payload.feedback_type.value,
+        "feedback_comment": payload.comment,
+        "feedback_submitted_at": now_iso,
+        "updated_at": now_iso,
+    }
+    if mark_fp:
+        update_data["status"] = FindingStatusEnum.FALSE_POSITIVE.value
+        update_data["is_false_positive"] = True
+        if payload.comment:
+            update_data["false_positive_reason"] = payload.comment
+            update_data["review_notes"] = payload.comment
+
+    db.findings.update_one({"id": finding_id, "scan_id": scan_id}, {"$set": update_data})
+
+    # Sync linked AI review item feedback if present
+    review_doc = db.ai_reviews.find_one({"scan_id": scan_id})
+    if review_doc:
+        recs = review_doc.get("recommendations", [])
+        changed = False
+        for r in recs:
+            if r.get("linked_finding_id") == finding_id:
+                r["user_feedback"] = payload.feedback_type.value
+                r["feedback_comment"] = payload.comment
+                r["feedback_submitted_at"] = now_iso
+                changed = True
+        if changed:
+            db.ai_reviews.update_one({"scan_id": scan_id}, {"$set": {"recommendations": recs}})
+
+    db.finding_feedback.insert_one({
+        "id": f"fb-{uuid.uuid4().hex[:8]}",
+        "scan_id": scan_id,
+        "finding_id": finding_id,
+        "user_id": current_user["id"],
+        "rule_id": finding.get("rule_id"),
+        "file_path": finding.get("file_path"),
+        "language": finding.get("language"),
+        "feedback_type": payload.feedback_type.value,
+        "comment": payload.comment,
+        "marked_false_positive": mark_fp,
+        "created_at": now_iso,
+    })
+
+    metrics, _ = RemediationService._recompute_scan_metrics(scan_id)
+    return {
+        "status": "SUCCESS",
+        "finding_id": finding_id,
+        "feedback_type": payload.feedback_type.value,
+        "marked_false_positive": mark_fp,
+        "risk_score": metrics["risk_score"],
+        "risk_breakdown": metrics["risk_breakdown"],
+    }
 
 
 # -----------------------------------------------------------------------------
@@ -654,27 +901,71 @@ async def apply_review_action(
     recommendation_id: str,
     action: ReviewActionEnum = Form(...),
     comment: Optional[str] = Form(None),
+    feedback_type: Optional[FeedbackTypeEnum] = Form(None),
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Allows developer to approve, reject, or mark verified for an AI suggested patch."""
+    """Allows developer to approve or reject an AI suggested patch and updates linked finding state."""
     _get_owned_scan_or_404(scan_id, current_user["id"])
+    if action == ReviewActionEnum.MARK_VERIFIED:
+        raise HTTPException(
+            status_code=400,
+            detail="Patches can only be marked VERIFIED after automated post-remediation verification passes.",
+        )
+
     review_doc = db.ai_reviews.find_one({"scan_id": scan_id})
     if not review_doc:
         raise HTTPException(status_code=404, detail="AI review not found.")
 
     recs = review_doc.get("recommendations", [])
     updated = False
+    linked_finding_id = None
+    now_iso = datetime.now(timezone.utc).isoformat()
     for r in recs:
         if r.get("id") == recommendation_id:
+            if action == ReviewActionEnum.APPROVE:
+                patch_obj = r.get("patch") or {}
+                val_status = r.get("validation_status") or patch_obj.get("validation_status")
+                if not patch_obj.get("suggested_code") or val_status in {"REJECTED", "MANUAL_REVIEW_REQUIRED"}:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Cannot approve for automated apply: manual review is required or suggestion failed validation.",
+                    )
             r["status"] = action.value
             r["reviewer_comment"] = comment
+            if feedback_type is not None:
+                r["user_feedback"] = feedback_type.value
+                r["feedback_comment"] = comment
+                r["feedback_submitted_at"] = now_iso
             if "patch" in r and r["patch"]:
                 r["patch"]["status"] = action.value
+            linked_finding_id = r.get("linked_finding_id")
             updated = True
             break
 
     if not updated:
         raise HTTPException(status_code=404, detail="Recommendation not found.")
+
+    # Sync linked finding state honestly
+    if linked_finding_id:
+        finding_updates: Dict[str, Any] = {"updated_at": now_iso}
+        if feedback_type == FeedbackTypeEnum.FALSE_POSITIVE:
+            finding_updates["status"] = FindingStatusEnum.FALSE_POSITIVE.value
+            finding_updates["is_false_positive"] = True
+            finding_updates["user_feedback"] = feedback_type.value
+            finding_updates["feedback_comment"] = comment
+            finding_updates["false_positive_reason"] = comment
+            finding_updates["feedback_submitted_at"] = now_iso
+        elif action == ReviewActionEnum.APPROVE:
+            finding_updates["status"] = FindingStatusEnum.APPROVED.value
+        elif action == ReviewActionEnum.REJECT:
+            finding_updates["status"] = FindingStatusEnum.OPEN.value
+            if feedback_type is not None:
+                finding_updates["user_feedback"] = feedback_type.value
+                finding_updates["feedback_comment"] = comment
+                finding_updates["feedback_submitted_at"] = now_iso
+        db.findings.update_one({"id": linked_finding_id, "scan_id": scan_id}, {"$set": finding_updates})
+        if feedback_type == FeedbackTypeEnum.FALSE_POSITIVE:
+            RemediationService._recompute_scan_metrics(scan_id)
 
     # Recompute summary counts
     app_cnt = sum(1 for r in recs if r.get("status") == ReviewActionEnum.APPROVE.value)
@@ -690,54 +981,234 @@ async def apply_review_action(
             "pending_count": pend_cnt
         }}
     )
-    return {"status": "SUCCESS", "message": f"Review action '{action.value}' recorded."}
+    return {"status": "SUCCESS", "message": f"Review action '{action.value}' recorded.", "linked_finding_id": linked_finding_id}
+
+
+@router.post("/scans/{scan_id}/reviews/{recommendation_id}/revalidate", tags=["AI Code Review"])
+async def revalidate_recommendation(
+    scan_id: str,
+    recommendation_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Re-runs language, syntax, and applicability validation for a recommendation against current workspace source."""
+    scan = _get_owned_scan_or_404(scan_id, current_user["id"])
+    review_doc = db.ai_reviews.find_one({"scan_id": scan_id})
+    if not review_doc:
+        raise HTTPException(status_code=404, detail="AI review not found.")
+
+    recs = review_doc.get("recommendations", [])
+    target_rec = next((r for r in recs if r.get("id") == recommendation_id), None)
+    if not target_rec:
+        raise HTTPException(status_code=404, detail="Recommendation not found.")
+
+    ws_str = scan.get("remediated_workspace_path") or scan.get("workspace_path")
+    if not ws_str or not Path(ws_str).exists():
+        raise HTTPException(status_code=404, detail="Workspace not available on disk.")
+
+    rel_path = (target_rec.get("file_path") or "").lstrip("/\\")
+    target_file = (Path(ws_str).resolve() / rel_path).resolve()
+    try:
+        target_file.relative_to(Path(ws_str).resolve())
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Invalid file path.")
+    if not target_file.exists():
+        raise HTTPException(status_code=404, detail=f"Target file '{rel_path}' not found.")
+
+    file_content = target_file.read_text(encoding="utf-8", errors="ignore")
+    lang, fw = detect_language_and_framework(rel_path, file_content)
+    patch = target_rec.get("patch") or {}
+    orig_code = (patch.get("original_code") or "").strip()
+    sug_code = (patch.get("suggested_code") or "").strip()
+
+    if not sug_code:
+        target_rec["validation_status"] = "MANUAL_REVIEW_REQUIRED"
+        target_rec["validation_details"] = ["No executable replacement code exists; manual review required."]
+    else:
+        val = validate_patch_recommendation(
+            file_path=rel_path,
+            file_content=file_content,
+            expected_language=lang,
+            original_code=orig_code,
+            suggested_code=sug_code,
+            llm_applicable_language=target_rec.get("applicable_language"),
+            suggestion_source=target_rec.get("suggestion_source", "RULE_BASED"),
+            line_number=target_rec.get("line_number"),
+        )
+        target_rec["applicable_language"] = lang
+        target_rec["applicable_framework"] = fw
+        target_rec["validation_status"] = val["validation_status"]
+        target_rec["validation_details"] = val["reasons"]
+        if val["is_valid"] and val["patched_content"] is not None:
+            patch["validation_status"] = val["validation_status"]
+            patch["validation_details"] = val["reasons"]
+            patch["original_code"] = val["matched_original"]
+            patch["suggested_code"] = val["applied_suggested"]
+            patch["diff_unified"] = build_real_unified_diff(rel_path, file_content, val["patched_content"])
+            target_rec["patch"] = patch
+            target_rec["manual_review_reason"] = None
+        else:
+            patch["validation_status"] = val["validation_status"]
+            patch["validation_details"] = val["reasons"]
+            target_rec["patch"] = patch
+            target_rec["manual_review_reason"] = "Manual review required: " + "; ".join(val["reasons"])
+
+    db.ai_reviews.update_one({"scan_id": scan_id}, {"$set": {"recommendations": recs}})
+    return {"status": "SUCCESS", "recommendation": target_rec}
 
 
 # -----------------------------------------------------------------------------
-# 4.1 Automated Remediation & Production-Ready Code Export
+# 4.1 Automated Remediation, Verification & Rollback
 # -----------------------------------------------------------------------------
+class RemediationRequest(BaseModel):
+    finding_ids: Optional[List[str]] = None
+    recommendation_ids: Optional[List[str]] = None
+
+
+class RollbackRequest(BaseModel):
+    change_id: Optional[str] = None
+
+
 @router.post("/scans/{scan_id}/remediate", tags=["Remediation"])
-async def remediate_scan_code(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+async def remediate_scan_code(
+    scan_id: str,
+    payload: Optional[RemediationRequest] = Body(default=None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """
-    Executes automated end-to-end remediations across the scanned codebase:
-    - Patches SQL injections into parameterized queries
-    - Eliminates hardcoded secrets into secure environment variables
-    - Removes deserialization vulnerabilities (pickle -> json)
-    - Fixes XSS sinks and missing input validations
-    - Resolves mutable defaults and syntax/complexity bugs
-    - Upgrades vulnerable dependencies
-    - Packages 100% production-ready clean repository
+    Applies approved remediations to a separate workspace copy, runs post-remediation
+    verification against the analysis pipeline, tracks individual finding states, and
+    recalculates the dynamic risk score.
     """
     _get_owned_scan_or_404(scan_id, current_user["id"])
-    res = RemediationService.apply_all_fixes(scan_id)
-    if not res.get("success"):
+    res = RemediationService.apply_all_fixes(
+        scan_id,
+        finding_ids=payload.finding_ids if payload else None,
+        recommendation_ids=payload.recommendation_ids if payload else None,
+    )
+    if res.get("status") == "FAILED" and res.get("fixes_applied_count", 0) == 0 and "not found" in str(res.get("message", "")).lower():
         raise HTTPException(status_code=400, detail=res.get("message", "Remediation failed"))
     return res
 
 
+@router.get("/scans/{scan_id}/remediate/history", tags=["Remediation"])
+async def get_remediation_history(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Returns remediation change history and verification summaries for a scan."""
+    scan = _get_owned_scan_or_404(scan_id, current_user["id"])
+    return {
+        "scan_id": scan_id,
+        "history": scan.get("remediation_history", []),
+        "last_verification": scan.get("last_verification"),
+    }
+
+
+@router.post("/scans/{scan_id}/remediate/rollback", tags=["Remediation"])
+async def rollback_remediation(
+    scan_id: str,
+    payload: Optional[RollbackRequest] = Body(default=None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Rolls back the latest (or specified) remediation batch and restores finding states."""
+    _get_owned_scan_or_404(scan_id, current_user["id"])
+    res = RemediationService.rollback_changes(scan_id, change_id=payload.change_id if payload else None)
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("message", "Rollback failed"))
+    return res
+
+
 @router.get("/scans/{scan_id}/download-fixed", tags=["Remediation"])
-async def download_production_ready_zip(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
-    """Downloads the cleanly remediated, production-ready code archive."""
+async def download_remediated_zip(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Downloads the remediated workspace copy archive (preserving original uploaded repository)."""
     scan = _get_owned_scan_or_404(scan_id, current_user["id"])
 
-    clean_zip = settings.REPORTS_DIR / f"{scan_id}_production_ready.zip"
-    if not clean_zip.exists():
-        workspace_str = scan.get("workspace_path")
-        if not workspace_str:
+    remediated_zip = settings.REPORTS_DIR / f"{scan_id}_remediated.zip"
+    if not remediated_zip.exists():
+        target_ws_str = scan.get("remediated_workspace_path") or scan.get("workspace_path")
+        if not target_ws_str:
             raise HTTPException(status_code=404, detail="Workspace directory unavailable.")
-        workspace_path = Path(workspace_str)
-        if not workspace_path.exists():
+        target_ws = Path(target_ws_str)
+        if not target_ws.exists():
             raise HTTPException(status_code=404, detail="Workspace files not found on disk.")
-        RemediationService.apply_all_fixes(scan_id)
+        RemediationService.package_workspace_zip(target_ws, remediated_zip)
 
-    if not clean_zip.exists():
-        raise HTTPException(status_code=500, detail="Failed to package production-ready archive.")
+    if not remediated_zip.exists():
+        raise HTTPException(status_code=500, detail="Failed to package remediated archive.")
 
     proj_name = (scan.get("project_name") or "codebase").replace(" ", "_")
     return FileResponse(
-        str(clean_zip),
+        str(remediated_zip),
         media_type="application/zip",
-        filename=f"{proj_name}_production_ready.zip"
+        filename=f"{proj_name}_remediated.zip"
+    )
+
+
+@router.get("/scans/{scan_id}/artifacts", tags=["Reports"])
+async def get_scan_artifacts(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Reports exact availability of downloadable artifacts for a scan."""
+    scan = _get_owned_scan_or_404(scan_id, current_user["id"])
+    orig_ws = scan.get("workspace_path")
+    orig_exists = bool(orig_ws and Path(orig_ws).exists() and any(Path(orig_ws).iterdir()))
+    rem_zip = settings.REPORTS_DIR / f"{scan_id}_remediated.zip"
+    rem_ws = scan.get("remediated_workspace_path")
+    rem_exists = bool(rem_zip.exists() or (rem_ws and Path(rem_ws).exists() and any(Path(rem_ws).iterdir())))
+
+    ai_doc = db.ai_reviews.find_one({"scan_id": scan_id})
+    recs = (ai_doc or {}).get("recommendations", [])
+    valid_patches = [
+        r for r in recs
+        if (r.get("patch") or {}).get("diff_unified")
+        and r.get("validation_status") not in {"REJECTED", "MANUAL_REVIEW_REQUIRED"}
+    ]
+
+    return {
+        "scan_id": scan_id,
+        "pdf_available": True,
+        "json_available": True,
+        "original_zip_available": orig_exists,
+        "modified_zip_available": rem_exists,
+        "patch_file_available": len(valid_patches) > 0,
+        "patch_count": len(valid_patches),
+    }
+
+
+@router.get("/scans/{scan_id}/download-original", tags=["Reports"])
+async def download_original_zip(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Downloads an archive of the untouched original repository workspace."""
+    scan = _get_owned_scan_or_404(scan_id, current_user["id"])
+    orig_ws_str = scan.get("workspace_path")
+    if not orig_ws_str or not Path(orig_ws_str).exists():
+        raise HTTPException(status_code=404, detail="Original workspace files are not available.")
+
+    orig_zip = settings.REPORTS_DIR / f"{scan_id}_original.zip"
+    RemediationService.package_workspace_zip(Path(orig_ws_str), orig_zip)
+    if not orig_zip.exists():
+        raise HTTPException(status_code=500, detail="Failed to package original workspace archive.")
+
+    proj_name = (scan.get("project_name") or "codebase").replace(" ", "_")
+    return FileResponse(str(orig_zip), media_type="application/zip", filename=f"{proj_name}_original.zip")
+
+
+@router.get("/scans/{scan_id}/download-patch", tags=["Reports"])
+async def download_patch_file(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Downloads a unified .patch file containing validated remediation diffs."""
+    scan = _get_owned_scan_or_404(scan_id, current_user["id"])
+    ai_doc = db.ai_reviews.find_one({"scan_id": scan_id})
+    recs = (ai_doc or {}).get("recommendations", [])
+    diffs = [
+        (r.get("patch") or {}).get("diff_unified", "").strip()
+        for r in recs
+        if (r.get("patch") or {}).get("diff_unified")
+        and r.get("validation_status") not in {"REJECTED", "MANUAL_REVIEW_REQUIRED"}
+    ]
+    diffs = [d for d in diffs if d]
+    if not diffs:
+        raise HTTPException(status_code=404, detail="No validated patch diffs are available for this scan.")
+
+    patch_content = "\n\n".join(diffs) + "\n"
+    proj_name = (scan.get("project_name") or "codebase").replace(" ", "_")
+    return Response(
+        content=patch_content,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{proj_name}_fixes.patch"'},
     )
 
 
@@ -762,9 +1233,29 @@ async def trigger_dast_scan(
     if dast_findings:
         for f in dast_findings:
             f.owner_id = current_user["id"]
-        db.findings.insert_many([f.dict() for f in dast_findings])
+        db.findings.insert_many([f.model_dump() for f in dast_findings])
 
-    return dast_res.dict()
+    # Reflect honest DAST module status and recompute risk score
+    if dast_res.status == "COMPLETED":
+        dast_status = ModuleStatusEnum.ISSUES_FOUND.value if dast_findings else ModuleStatusEnum.COMPLETED.value
+    elif dast_res.status == "BLOCKED":
+        dast_status = ModuleStatusEnum.SKIPPED.value
+    else:
+        dast_status = ModuleStatusEnum.FAILED.value
+
+    db.scans.update_one(
+        {"id": scan_id},
+        {"$set": {
+            "config.dast": True,
+            "config.dast_target_url": target_url,
+            "module_dast.status": dast_status,
+            "module_dast.message": dast_res.reason or f"Spidered {dast_res.spider_endpoints_found} endpoints, {dast_res.total_alerts} alerts",
+            "module_dast.elapsed_seconds": dast_res.scan_duration_seconds,
+        }},
+    )
+    RemediationService._recompute_scan_metrics(scan_id)
+
+    return dast_res.model_dump()
 
 
 @router.get("/scans/{scan_id}/dast", tags=["DAST"])
@@ -774,13 +1265,13 @@ async def get_scan_dast_results(scan_id: str, current_user: Dict[str, Any] = Dep
 
     target = scan.get("config", {}).get("dast_target_url")
     if not target:
-        return {"status": "NOT_RUN", "message": "No DAST target configured for this scan."}
+        return {"status": ModuleStatusEnum.NOT_APPLICABLE.value, "message": "No authorized runtime DAST target configured for this scan."}
 
     # Fetch DAST alerts from findings collection
     dast_findings = list(db.findings.find({"scan_id": scan_id, "scanner": "OWASP ZAP / DAST Engine"}))
     return {
         "target_url": target,
-        "status": scan.get("module_dast", {}).get("status", "NOT_RUN"),
+        "status": scan.get("module_dast", {}).get("status", ModuleStatusEnum.NOT_APPLICABLE.value),
         "alerts_count": len(dast_findings),
         "findings": dast_findings
     }

@@ -436,85 +436,234 @@ for _rule in MULTI_LANG_RULES:
 
 class SastEngine:
     @staticmethod
-    def _iter_scannable_files(workspace_path: Path):
-        """Yields (file_path, rel_path, ext) skipping ignored dirs, binaries, lockfiles, and oversized files."""
+    def _collect_workspace_files(workspace_path: Path) -> Tuple[List[Tuple[Path, str, str]], Dict[str, Any]]:
+        """
+        Discovers all files under workspace_path and classifies them as eligible vs skipped
+        with explicit skip reasons for accurate coverage reporting.
+        """
+        scannable: List[Tuple[Path, str, str]] = []
+        skip_reasons: Dict[str, int] = defaultdict(int)
+        skipped_details: List[Dict[str, str]] = []
+        total_discovered = 0
+
+        def _record_skip(rel_path: str, reason: str):
+            skip_reasons[reason] += 1
+            if len(skipped_details) < 50:
+                skipped_details.append({"path": rel_path, "reason": reason})
+
         for root, dirs, files in os.walk(workspace_path):
-            dirs[:] = [d for d in dirs if d not in IGNORED_SCAN_DIRS and not d.startswith(".")]
+            # Ignore VCS internals entirely
+            if ".git" in dirs:
+                dirs.remove(".git")
+
+            kept_dirs = []
+            for d in dirs:
+                if d in IGNORED_SCAN_DIRS or d.startswith("."):
+                    dir_path = Path(root) / d
+                    dir_files = 0
+                    for _, _, subfiles in os.walk(dir_path):
+                        dir_files += len(subfiles)
+                    if dir_files > 0:
+                        total_discovered += dir_files
+                        skip_reasons["ignored_directory"] += dir_files
+                        if len(skipped_details) < 50:
+                            try:
+                                rel_d = str(dir_path.relative_to(workspace_path)).replace("\\", "/")
+                            except ValueError:
+                                rel_d = d
+                            skipped_details.append({"path": rel_d, "reason": f"ignored_directory ({dir_files} files)"})
+                else:
+                    kept_dirs.append(d)
+            dirs[:] = kept_dirs
+
             for file in files:
-                if file in IGNORED_FILENAMES or file.endswith(".min.js") or file.endswith(".min.css"):
-                    continue
+                total_discovered += 1
                 file_path = Path(root) / file
+                rel_path = str(file_path.relative_to(workspace_path)).replace("\\", "/")
                 ext = file_path.suffix.lower()
+
+                if file in IGNORED_FILENAMES or file.endswith(".min.js") or file.endswith(".min.css"):
+                    _record_skip(rel_path, "lockfile_or_minified")
+                    continue
                 if ext in IGNORED_EXTENSIONS:
+                    _record_skip(rel_path, "binary_or_media_extension")
                     continue
                 try:
                     if file_path.stat().st_size > MAX_SCAN_FILE_BYTES:
+                        _record_skip(rel_path, "exceeds_max_file_size")
                         continue
                 except OSError:
+                    _record_skip(rel_path, "stat_error")
                     continue
-                yield file_path, str(file_path.relative_to(workspace_path)), ext
+
+                scannable.append((file_path, rel_path, ext))
+
+        coverage = {
+            "total_discovered_files": total_discovered,
+            "eligible_files": len(scannable),
+            "successfully_analyzed_files": 0,
+            "skipped_files": total_discovered - len(scannable),
+            "failed_files": 0,
+            "skip_reasons": dict(skip_reasons),
+            "skipped_file_details": skipped_details,
+            "failed_file_details": [],
+            "lines_analyzed": 0,
+        }
+        return scannable, coverage
+
+    @staticmethod
+    def _iter_scannable_files(workspace_path: Path):
+        """Yields (file_path, rel_path, ext) skipping ignored dirs, binaries, lockfiles, and oversized files."""
+        scannable, _ = SastEngine._collect_workspace_files(workspace_path)
+        for item in scannable:
+            yield item
 
     @classmethod
     def run_sast(cls, workspace_path: Path, scan_id: str) -> List[Finding]:
+        """Runs static analysis across the workspace and returns deduplicated findings."""
+        findings, _, _ = cls.run_sast_with_coverage(workspace_path, scan_id)
+        return findings
+
+    @classmethod
+    def run_sast_with_coverage(
+        cls,
+        workspace_path: Path,
+        scan_id: str,
+        enable_sast: bool = True,
+        enable_secrets: bool = True,
+        enable_dependencies: bool = True,
+    ) -> Tuple[List[Finding], Dict[str, Any], Dict[str, Any]]:
         """
-        Runs static analysis in a single file-read pass alongside Bandit:
-        1. Collect scannable files once
-        2. Run Bandit concurrently (only if Python files exist)
-        3. Run Secret scanning, Multi-language AST/pattern rules, and Code Quality in a single pass
-        4. Run Dependency vulnerability scanning
-        5. Deduplicate
+        Runs static analysis in a single file-read pass alongside Bandit, returning:
+        (deduplicated_findings, file_coverage_dict, module_execution_metadata).
         """
         findings: List[Finding] = []
-        scannable_files = list(cls._iter_scannable_files(workspace_path))
+        scannable_files, coverage = cls._collect_workspace_files(workspace_path)
         has_python = any(ext == ".py" for _, _, ext in scannable_files)
 
         bandit_future = None
-        executor = ThreadPoolExecutor(max_workers=1) if has_python else None
+        executor = ThreadPoolExecutor(max_workers=1) if (enable_sast and has_python) else None
         if executor is not None:
-            bandit_future = executor.submit(cls._run_bandit, workspace_path, scan_id)
+            bandit_future = executor.submit(cls._run_bandit_with_status, workspace_path, scan_id)
+
+        sast_findings_count = 0
+        secret_findings_count = 0
+        dep_findings_count = 0
+        dep_manifests_checked = 0
+        bandit_error: Optional[str] = None
+        analyzed_files_count = 0
+        failed_files_count = 0
+        failed_details: List[Dict[str, str]] = []
+        lines_analyzed = 0
 
         try:
             code_chunks: Dict[str, Tuple[str, int, str]] = {}
             dup_count = 0
 
             for file_path, rel_path, ext in scannable_files:
+                if not (enable_sast or enable_secrets):
+                    continue
                 try:
                     with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
                         content = f.read()
-                except Exception:
+                except Exception as read_err:
+                    failed_files_count += 1
+                    if len(failed_details) < 50:
+                        failed_details.append({"path": rel_path, "error": str(read_err)})
                     continue
 
                 raw_lines = content.splitlines()
-                findings.extend(cls._scan_lines_for_secrets(raw_lines, rel_path, scan_id))
+                lines_analyzed += len(raw_lines)
+                file_parse_failed = False
 
-                applicable_rules = _RULES_BY_EXT.get(ext)
-                if applicable_rules:
-                    findings.extend(cls._scan_lines_for_patterns(raw_lines, rel_path, scan_id, applicable_rules))
+                if enable_secrets:
+                    sec_f = cls._scan_lines_for_secrets(raw_lines, rel_path, scan_id)
+                    secret_findings_count += len(sec_f)
+                    findings.extend(sec_f)
 
-                qual_findings, dup_count = cls._analyze_file_quality(
-                    file_path, rel_path, ext, content, raw_lines, scan_id, code_chunks, dup_count
-                )
-                findings.extend(qual_findings)
+                if enable_sast:
+                    applicable_rules = _RULES_BY_EXT.get(ext)
+                    if applicable_rules:
+                        pat_f = cls._scan_lines_for_patterns(raw_lines, rel_path, scan_id, applicable_rules)
+                        sast_findings_count += len(pat_f)
+                        findings.extend(pat_f)
 
-            findings.extend(cls._run_dependency_scanner(workspace_path, scan_id))
+                    qual_findings, dup_count = cls._analyze_file_quality(
+                        file_path, rel_path, ext, content, raw_lines, scan_id, code_chunks, dup_count
+                    )
+                    for qf in qual_findings:
+                        if qf.rule_id in ("CODE-SYNTAX-ERROR", "CODE-SYNTAX-JSON"):
+                            file_parse_failed = True
+                    sast_findings_count += len(qual_findings)
+                    findings.extend(qual_findings)
+
+                if file_parse_failed:
+                    failed_files_count += 1
+                    if len(failed_details) < 50:
+                        failed_details.append({"path": rel_path, "error": "Syntax or parse error during AST/JSON validation"})
+                else:
+                    analyzed_files_count += 1
+
+            if enable_dependencies:
+                dep_findings, dep_manifests_checked = cls._run_dependency_scanner_with_stats(workspace_path, scan_id)
+                dep_findings_count = len(dep_findings)
+                findings.extend(dep_findings)
 
             if bandit_future is not None:
-                findings.extend(bandit_future.result())
+                bandit_findings, bandit_error = bandit_future.result()
+                sast_findings_count += len(bandit_findings)
+                findings.extend(bandit_findings)
         finally:
             if executor is not None:
                 executor.shutdown(wait=True)
 
-        return cls._deduplicate(findings)
+        coverage["successfully_analyzed_files"] = analyzed_files_count
+        coverage["failed_files"] = failed_files_count
+        coverage["failed_file_details"] = failed_details
+        coverage["lines_analyzed"] = lines_analyzed
+
+        deduped = cls._deduplicate(findings)
+
+        module_meta = {
+            "sast": {
+                "enabled": enable_sast,
+                "eligible_files": len(scannable_files),
+                "analyzed_files": analyzed_files_count,
+                "issues_count": sum(
+                    1 for f in deduped
+                    if f.scanner not in (ScannerTypeEnum.GITLEAKS.value, ScannerTypeEnum.DEPENDENCY.value)
+                ),
+                "error": bandit_error,
+            },
+            "secrets": {
+                "enabled": enable_secrets,
+                "eligible_files": len(scannable_files),
+                "analyzed_files": analyzed_files_count,
+                "issues_count": sum(1 for f in deduped if f.scanner == ScannerTypeEnum.GITLEAKS.value),
+            },
+            "dependencies": {
+                "enabled": enable_dependencies,
+                "manifests_checked": dep_manifests_checked,
+                "issues_count": sum(1 for f in deduped if f.scanner == ScannerTypeEnum.DEPENDENCY.value),
+            },
+        }
+        return deduped, coverage, module_meta
 
     @classmethod
     def _run_bandit(cls, workspace_path: Path, scan_id: str) -> List[Finding]:
+        findings, _ = cls._run_bandit_with_status(workspace_path, scan_id)
+        return findings
+
+    @classmethod
+    def _run_bandit_with_status(cls, workspace_path: Path, scan_id: str) -> Tuple[List[Finding], Optional[str]]:
         findings = []
+        error_msg: Optional[str] = None
         try:
             excludes = ",".join(
                 f"*{os.sep}{d}{os.sep}*" for d in ["node_modules", "venv", ".venv", "__pycache__", "dist", "build", ".git"]
             )
             cmd = [sys.executable, "-m", "bandit", "-r", str(workspace_path), "-x", excludes, "-f", "json", "-q"]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25)
             if res.stdout:
                 data = json.loads(res.stdout)
                 for item in data.get("results", []):
@@ -546,9 +695,12 @@ class SastEngine:
                         remediation_guidance=f"Review reference at {item.get('more_info')}" if item.get('more_info') else "Apply Python secure coding best practices.",
                         confidence=item.get("issue_confidence", "HIGH")
                     ))
+            elif res.returncode not in (0, 1) and res.stderr:
+                error_msg = res.stderr.strip()
         except Exception as e:
+            error_msg = f"Bandit execution failed: {e}"
             logger.warning(f"Bandit scan skipped or failed: {e}")
-        return findings
+        return findings, error_msg
 
     @classmethod
     def _scan_lines_for_secrets(cls, raw_lines: List[str], rel_path: str, scan_id: str) -> List[Finding]:
@@ -649,10 +801,17 @@ class SastEngine:
 
     @classmethod
     def _run_dependency_scanner(cls, workspace_path: Path, scan_id: str) -> List[Finding]:
+        findings, _ = cls._run_dependency_scanner_with_stats(workspace_path, scan_id)
+        return findings
+
+    @classmethod
+    def _run_dependency_scanner_with_stats(cls, workspace_path: Path, scan_id: str) -> Tuple[List[Finding], int]:
         findings = []
+        manifests_checked = 0
         # Check requirements.txt
         req_file = workspace_path / "requirements.txt"
         if req_file.exists():
+            manifests_checked += 1
             try:
                 with open(req_file, "r", encoding="utf-8", errors="ignore") as f:
                     for line_idx, line in enumerate(f, start=1):
@@ -686,6 +845,7 @@ class SastEngine:
         # Check package.json
         pkg_json = workspace_path / "package.json"
         if pkg_json.exists():
+            manifests_checked += 1
             try:
                 with open(pkg_json, "r", encoding="utf-8", errors="ignore") as f:
                     data = json.load(f)
@@ -712,7 +872,7 @@ class SastEngine:
             except Exception as e:
                 logger.warning(f"package.json parsing error: {e}")
 
-        return findings
+        return findings, manifests_checked
 
     @classmethod
     def _run_code_quality_and_lint(cls, workspace_path: Path, scan_id: str) -> List[Finding]:

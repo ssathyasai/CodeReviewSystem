@@ -11,6 +11,26 @@ class ReviewActionEnum(str, Enum):
     PENDING = "PENDING"
 
 
+class ValidationStatusEnum(str, Enum):
+    VALIDATED = "VALIDATED"
+    UNVERIFIED = "UNVERIFIED"
+    REJECTED = "REJECTED"
+    MANUAL_REVIEW_REQUIRED = "MANUAL_REVIEW_REQUIRED"
+
+
+class SuggestionSourceEnum(str, Enum):
+    AI_GENERATED = "AI_GENERATED"
+    RULE_BASED = "RULE_BASED"
+    MANUAL_REVIEW_REQUIRED = "MANUAL_REVIEW_REQUIRED"
+
+
+class FeedbackTypeEnum(str, Enum):
+    HELPFUL = "HELPFUL"
+    INCORRECT_FIX = "INCORRECT_FIX"
+    FALSE_POSITIVE = "FALSE_POSITIVE"
+    NEEDS_CONTEXT = "NEEDS_CONTEXT"
+
+
 class PatchSuggestion(BaseModel):
     id: str
     file_path: str
@@ -21,6 +41,11 @@ class PatchSuggestion(BaseModel):
     diff_unified: str
     explanation: str
     safety_notes: str
+    applicable_language: str = "Unknown"
+    applicable_framework: Optional[str] = None
+    suggestion_source: str = SuggestionSourceEnum.RULE_BASED.value
+    validation_status: str = ValidationStatusEnum.VALIDATED.value
+    validation_details: List[str] = Field(default_factory=list)
     status: ReviewActionEnum = ReviewActionEnum.PENDING
 
 
@@ -34,12 +59,26 @@ class AiReviewItem(BaseModel):
     severity: str
     category: str
     explanation_simple: str
+    issue_explanation: Optional[str] = None
     root_cause: str
     patch: Optional[PatchSuggestion] = None
     maintainability_impact: str
     confidence_score: float = 0.95
+    confidence_label: str = "HIGH"
+    applicable_language: str = "Unknown"
+    applicable_framework: Optional[str] = None
+    suggestion_source: str = SuggestionSourceEnum.RULE_BASED.value
+    validation_status: str = ValidationStatusEnum.VALIDATED.value
+    validation_details: List[str] = Field(default_factory=list)
+    human_review_required: bool = True
+    manual_review_reason: Optional[str] = None
+    contextual_false_positive_likely: bool = False
+    false_positive_reason: Optional[str] = None
     status: ReviewActionEnum = ReviewActionEnum.PENDING
     reviewer_comment: Optional[str] = None
+    user_feedback: Optional[str] = None
+    feedback_comment: Optional[str] = None
+    feedback_submitted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 

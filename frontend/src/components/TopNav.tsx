@@ -4,7 +4,8 @@ import type { UserAccount } from '../types';
 
 interface Props {
   currentView: string;
-  onNavigate: (view: string) => void;
+  isViewingResults?: boolean;
+  onNavigate: (view: string, scanId?: string | null) => void;
   user: UserAccount;
   onLogout: () => void;
   isNavOpen: boolean;
@@ -22,6 +23,7 @@ const getInitials = (name: string): string => {
 
 export const TopNav: React.FC<Props> = ({
   currentView,
+  isViewingResults = false,
   onNavigate,
   user,
   onLogout,
@@ -30,51 +32,53 @@ export const TopNav: React.FC<Props> = ({
   uiZoom,
   onZoomChange,
 }) => {
-  const getPageTitle = (view: string) => {
-    const titles: Record<string, { title: string; subtitle: string }> = {
-      'new-scan': { title: 'New Security Scan', subtitle: 'Submit a project via ZIP archive or GitHub repository.' },
-      reports: { title: 'Security Reports & Exports', subtitle: 'Download executive compliance reports in PDF and JSON.' },
-      settings: { title: 'System Configuration', subtitle: 'Scanner settings, AI model provider, and safety limits.' },
+  const getPageTitle = (view: string): string => {
+    if (view === 'new-scan' && isViewingResults) return 'Scan Results';
+    const titles: Record<string, string> = {
+      dashboard: 'Dashboard',
+      'new-scan': 'New Security Scan',
+      projects: 'Projects',
+      'scan-history': 'Scan History',
+      reports: 'Reports',
+      settings: 'Settings',
     };
-    return titles[view] || { title: 'Security Pipeline', subtitle: 'AI Code Review & Quality Assurance Platform' };
+    return titles[view] || 'AI Code Review System';
   };
 
-  const currentInfo = getPageTitle(currentView);
+  const title = getPageTitle(currentView);
 
   return (
-    <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between sticky top-0 z-10 gap-3">
-      {/* Navigation Toggle + Title & Breadcrumbs */}
+    <header className="h-14 bg-white border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between sticky top-0 z-10 gap-3 shrink-0">
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
           onClick={onToggleNav}
-          className="p-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer shrink-0"
-          title={isNavOpen ? 'Close navigation' : 'Open navigation'}
-          aria-label={isNavOpen ? 'Close navigation' : 'Open navigation'}
+          className="p-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 text-[#64748B] hover:text-[#0F172A] transition-colors cursor-pointer shrink-0"
+          title={isNavOpen ? 'Collapse navigation' : 'Expand navigation'}
+          aria-label={isNavOpen ? 'Collapse navigation' : 'Expand navigation'}
         >
           {isNavOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
         </button>
 
         <div className="flex items-center gap-2 min-w-0">
-          <span className="hidden sm:inline text-xs font-semibold text-slate-400 uppercase tracking-wider">
-            AI Code Review
+          <span className="hidden sm:inline text-xs font-medium text-[#64748B]">
+            AI Code Review System
           </span>
           <span className="hidden sm:inline text-slate-300">/</span>
-          <h2 className="text-base font-bold text-slate-900 truncate">{currentInfo.title}</h2>
+          <h1 className="text-sm font-semibold text-[#0F172A] truncate">{title}</h1>
         </div>
       </div>
 
-      {/* Action Controls */}
-      <div className="flex items-center gap-2.5 shrink-0">
-        {/* Global Workspace Zoom */}
+      <div className="flex items-center gap-2 shrink-0">
+        {/* Compact Zoom Control */}
         <div
-          className="hidden md:flex items-center gap-1 px-2 py-1 rounded-xl border border-slate-200 bg-slate-50"
-          title="Adjust workspace zoom"
+          className="hidden md:flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC]"
+          title="Adjust interface zoom"
         >
           <button
             type="button"
             onClick={() => onZoomChange(Math.max(85, uiZoom - 5))}
-            className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white transition-colors cursor-pointer"
+            className="p-1 rounded text-[#64748B] hover:text-[#0F172A] hover:bg-white cursor-pointer"
             title="Zoom out"
             aria-label="Zoom out"
           >
@@ -82,16 +86,16 @@ export const TopNav: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={() => onZoomChange(105)}
-            className="px-1.5 text-[11px] font-bold font-mono text-slate-700 hover:text-blue-600 cursor-pointer"
+            onClick={() => onZoomChange(100)}
+            className="px-1 text-[11px] font-mono font-medium text-[#0F172A] hover:text-[#2563EB] cursor-pointer"
             title="Reset zoom"
           >
             {uiZoom}%
           </button>
           <button
             type="button"
-            onClick={() => onZoomChange(Math.min(135, uiZoom + 5))}
-            className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white transition-colors cursor-pointer"
+            onClick={() => onZoomChange(Math.min(125, uiZoom + 5))}
+            className="p-1 rounded text-[#64748B] hover:text-[#0F172A] hover:bg-white cursor-pointer"
             title="Zoom in"
             aria-label="Zoom in"
           >
@@ -99,34 +103,32 @@ export const TopNav: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* New Scan Button */}
-        {currentView !== 'new-scan' && (
-          <button
-            type="button"
-            onClick={() => onNavigate('new-scan')}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow-xs shadow-blue-200 transition-colors cursor-pointer"
-          >
-            <PlayCircle className="w-3.5 h-3.5" />
-            <span>New Scan</span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => onNavigate('new-scan', null)}
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-medium rounded-md transition-colors cursor-pointer"
+        >
+          <PlayCircle className="w-3.5 h-3.5" />
+          <span>New Scan</span>
+        </button>
 
-        <div className="h-6 w-px bg-slate-200 mx-1" />
-        <div className="flex items-center gap-2.5 pl-1">
+        <div className="h-5 w-px bg-[#E2E8F0] mx-0.5" />
+
+        <div className="flex items-center gap-2">
           <div
-            className="w-8 h-8 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center font-bold text-xs text-blue-700"
+            className="w-7 h-7 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center font-semibold text-xs text-[#2563EB]"
             title={user.email}
           >
             {getInitials(user.full_name)}
           </div>
-          <div className="hidden sm:block text-left leading-tight">
-            <p className="text-xs font-bold text-slate-800 max-w-[140px] truncate">{user.full_name}</p>
-            <p className="text-[11px] text-slate-400 max-w-[140px] truncate">{user.email}</p>
+          <div className="hidden lg:block text-left leading-tight">
+            <p className="text-xs font-medium text-[#0F172A] max-w-[130px] truncate">{user.full_name}</p>
+            <p className="text-[11px] text-[#64748B] max-w-[130px] truncate">{user.email}</p>
           </div>
           <button
             type="button"
             onClick={onLogout}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-red-600 hover:bg-red-50 border border-slate-200 hover:border-red-200 rounded-xl transition-colors cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#64748B] hover:text-[#DC2626] hover:bg-red-50 border border-[#E2E8F0] rounded-md transition-colors cursor-pointer"
             title="Sign out"
           >
             <LogOut className="w-3.5 h-3.5" />

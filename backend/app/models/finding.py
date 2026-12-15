@@ -30,9 +30,16 @@ class FindingCategoryEnum(str, Enum):
 
 class FindingStatusEnum(str, Enum):
     OPEN = "OPEN"
+    FIX_SUGGESTED = "FIX_SUGGESTED"
+    APPROVED = "APPROVED"
+    APPLIED = "APPLIED"
+    VERIFIED = "VERIFIED"
+    FAILED = "FAILED"
+    IGNORED = "IGNORED"
+    FALSE_POSITIVE = "FALSE_POSITIVE"
+    # Legacy aliases retained for backwards compatibility
     IN_REVIEW = "IN_REVIEW"
     CONFIRMED = "CONFIRMED"
-    FALSE_POSITIVE = "FALSE_POSITIVE"
     RESOLVED = "RESOLVED"
 
 
@@ -69,9 +76,16 @@ class Finding(BaseModel):
     suggested_fix: Optional[str] = Field(None, description="Suggested replacement code")
     
     confidence: str = Field("HIGH", description="HIGH, MEDIUM, LOW")
+    language: Optional[str] = Field(None, description="Detected source language for this file")
+    framework: Optional[str] = Field(None, description="Detected framework (e.g., Streamlit, FastAPI, React)")
     status: FindingStatusEnum = Field(FindingStatusEnum.OPEN, description="Status of the finding")
     is_false_positive: bool = Field(False, description="Flagged as false positive")
+    contextual_false_positive_likely: bool = Field(False, description="Flagged as likely false positive by contextual review")
+    false_positive_reason: Optional[str] = Field(None, description="Contextual or user-supplied false positive reason")
     review_notes: Optional[str] = Field(None, description="Security engineer or AI review notes")
+    user_feedback: Optional[str] = Field(None, description="Developer feedback type (HELPFUL, INCORRECT_FIX, FALSE_POSITIVE, NEEDS_CONTEXT)")
+    feedback_comment: Optional[str] = Field(None, description="Developer feedback comment")
+    feedback_submitted_at: Optional[datetime] = Field(None, description="Timestamp when developer feedback was recorded")
     
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

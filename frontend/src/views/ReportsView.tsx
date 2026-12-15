@@ -199,7 +199,7 @@ export const ReportsView: React.FC<Props> = ({ activeScanId, onSelectScan }) => 
                         onClick={() => onSelectScan(scan.id)}
                         className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl transition-colors cursor-pointer"
                       >
-                        View in New Scan
+                        View Results
                       </button>
                     )}
 

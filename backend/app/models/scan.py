@@ -19,17 +19,21 @@ class ScanStatusEnum(str, Enum):
 
 
 class ModuleStatusEnum(str, Enum):
-    QUEUED = "QUEUED"
+    PENDING = "PENDING"
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
+    ISSUES_FOUND = "ISSUES_FOUND"
     FAILED = "FAILED"
+    SKIPPED = "SKIPPED"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    # Legacy aliases retained for backwards compatibility
+    QUEUED = "QUEUED"
     BLOCKED = "BLOCKED"
     NOT_RUN = "NOT_RUN"
-    SKIPPED = "SKIPPED"
 
 
 class ModuleProgress(BaseModel):
-    status: ModuleStatusEnum = ModuleStatusEnum.QUEUED
+    status: ModuleStatusEnum = ModuleStatusEnum.PENDING
     message: Optional[str] = None
     elapsed_seconds: float = 0.0
     items_analyzed: int = 0
@@ -53,6 +57,32 @@ class LanguageStats(BaseModel):
     percentage: float
 
 
+class FileCoverageSummary(BaseModel):
+    total_discovered_files: int = 0
+    eligible_files: int = 0
+    successfully_analyzed_files: int = 0
+    skipped_files: int = 0
+    failed_files: int = 0
+    skip_reasons: Dict[str, int] = Field(default_factory=dict)
+    skipped_file_details: List[Dict[str, str]] = Field(default_factory=list)
+    failed_file_details: List[Dict[str, str]] = Field(default_factory=list)
+    lines_analyzed: int = 0
+    languages: List[str] = Field(default_factory=list)
+    scan_duration_seconds: float = 0.0
+
+
+class RiskScoreBreakdown(BaseModel):
+    formula: str = "min(100.0, critical*25 + high*10 + medium*4 + low*1)"
+    weights: Dict[str, float] = Field(
+        default_factory=lambda: {"CRITICAL": 25.0, "HIGH": 10.0, "MEDIUM": 4.0, "LOW": 1.0, "INFO": 0.0}
+    )
+    active_counts: Dict[str, int] = Field(default_factory=dict)
+    excluded_counts: Dict[str, int] = Field(default_factory=dict)
+    raw_score: float = 0.0
+    capped_at: float = 100.0
+    final_score: float = 0.0
+
+
 class ScanSummary(BaseModel):
     total_findings: int = 0
     critical: int = 0
@@ -65,6 +95,10 @@ class ScanSummary(BaseModel):
     files_analyzed: int = 0
     total_lines_of_code: int = 0
     risk_score: float = 0.0  # 0 to 100 security risk score
+    risk_breakdown: Optional[RiskScoreBreakdown] = None
+    quality_grade: str = "N/A"
+    file_coverage: Optional[FileCoverageSummary] = None
+    scan_duration_seconds: float = 0.0
 
 
 class Scan(BaseModel):
@@ -79,6 +113,9 @@ class Scan(BaseModel):
     branch_or_commit: Optional[str] = None
     commit_hash: Optional[str] = None
     workspace_path: Optional[str] = None
+    remediated_workspace_path: Optional[str] = None
+    remediation_history: List[Dict[str, Any]] = Field(default_factory=list)
+    last_verification: Optional[Dict[str, Any]] = None
     
     # Configuration
     config: ScanModulesConfig = Field(default_factory=ScanModulesConfig)

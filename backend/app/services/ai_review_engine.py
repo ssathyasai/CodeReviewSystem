@@ -1,10 +1,8 @@
 import asyncio
-import difflib
 import json
 import logging
-import os
+import re
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -15,11 +13,41 @@ from backend.app.models.ai_review import (
     AiReviewSummary,
     PatchSuggestion,
     ReviewActionEnum,
+    SuggestionSourceEnum,
+    ValidationStatusEnum,
 )
 from backend.app.models.finding import Finding
 from backend.app.services.governance_engine import GovernanceEngine
+from backend.app.services.recommendation_validator import (
+    assess_contextual_false_positive,
+    build_real_unified_diff,
+    detect_language_and_framework,
+    extract_code_context,
+    validate_patch_recommendation,
+)
+from backend.app.services.risk_scoring import calculate_risk_score, compute_quality_grade
 
 logger = logging.getLogger("codereview.ai_review")
+
+
+def _confidence_label(score: float) -> str:
+    if score >= 0.8:
+        return "HIGH"
+    if score >= 0.55:
+        return "MEDIUM"
+    return "LOW"
+
+
+def _strip_code_fences(raw: str) -> str:
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text
 
 
 class AiReviewEngine:
@@ -30,15 +58,15 @@ class AiReviewEngine:
         findings: List[Finding],
         scan_id: str,
         user_settings: Optional[Dict[str, Any]] = None,
+        project_context: Optional[Dict[str, Any]] = None,
     ) -> AiReviewSummary:
         """
-        Generates structured AI code reviews, root-cause explanations, and concrete code patches.
-        Supports Groq Cloud, Ollama (Qwen 2.5 Coder), OpenAI, Gemini, or our Local Intelligence Engine.
-        Pre-redacts secrets and protects against prompt injection.
+        Generates language-aware, context-grounded, validated AI code reviews and patches.
+        Pre-redacts secrets before calling external AI providers and falls back to
+        'Manual review required' whenever a reliable, language-compatible fix cannot be verified.
         """
         recommendations: List[AiReviewItem] = []
-        
-        # Prioritize Critical, High, Medium, but ensure Low findings also receive AI reviews up to 15
+
         priority_findings = [f for f in findings if getattr(f, "severity", "") in ["CRITICAL", "HIGH", "MEDIUM"]]
         if len(priority_findings) < 15:
             for f in findings:
@@ -50,60 +78,69 @@ class AiReviewEngine:
         file_cache: Dict[str, List[str]] = {}
         sem = asyncio.Semaphore(5)
 
+        def _read_lines(rel_path: str) -> List[str]:
+            if rel_path in file_cache:
+                return file_cache[rel_path]
+            lines: List[str] = []
+            file_full = workspace_path / rel_path
+            if file_full.exists() and file_full.is_file():
+                try:
+                    with open(file_full, "r", encoding="utf-8", errors="ignore") as fp:
+                        lines = fp.readlines()
+                except Exception:
+                    lines = []
+            file_cache[rel_path] = lines
+            return lines
+
+        # Annotate all findings with language/framework & contextual false-positive hints
+        for f in findings:
+            if not f.file_path:
+                continue
+            lines = _read_lines(f.file_path)
+            lang, fw = detect_language_and_framework(f.file_path, "".join(lines))
+            f.language = lang
+            f.framework = fw
+            fp_likely, fp_reason = assess_contextual_false_positive(f, f.file_path, lines, lang, fw)
+            if fp_likely:
+                f.contextual_false_positive_likely = True
+                f.false_positive_reason = fp_reason
+
         async def _build_review(finding: Finding) -> Optional[AiReviewItem]:
             if not finding.file_path:
                 return None
-
-            orig_lines = file_cache.get(finding.file_path)
-            if orig_lines is None:
-                file_full = workspace_path / finding.file_path
-                orig_lines = []
-                if file_full.exists() and file_full.is_file():
-                    try:
-                        with open(file_full, "r", encoding="utf-8", errors="ignore") as f:
-                            orig_lines = f.readlines()
-                    except Exception:
-                        orig_lines = []
-                file_cache[finding.file_path] = orig_lines
-
-            snippet_ctx = ""
-            if orig_lines:
-                line_no = finding.line_number or 1
-                start_l = max(0, line_no - 3)
-                end_l = min(len(orig_lines), line_no + 3)
-                snippet_ctx = "".join(orig_lines[start_l:end_l])
-
-            safe_snippet = GovernanceEngine.sanitize_code_for_ai(snippet_ctx or finding.code_snippet or "")
+            orig_lines = _read_lines(finding.file_path)
             async with sem:
                 return await cls._generate_single_review(
-                    finding, safe_snippet, orig_lines, scan_id, user_settings=user_settings
+                    finding,
+                    orig_lines,
+                    scan_id,
+                    user_settings=user_settings,
+                    project_context=project_context,
                 )
 
         review_results = await asyncio.gather(*(_build_review(f) for f in priority_findings))
         recommendations = [r for r in review_results if r is not None]
 
-        # Compute summary
+        # Link validated suggestions back to findings
+        rec_by_fid = {r.linked_finding_id: r for r in recommendations if r.linked_finding_id}
+        for f in findings:
+            rec = rec_by_fid.get(f.id)
+            if rec and rec.patch and rec.patch.suggested_code and rec.validation_status in {
+                ValidationStatusEnum.VALIDATED.value,
+                ValidationStatusEnum.UNVERIFIED.value,
+            }:
+                f.suggested_fix = rec.patch.suggested_code
+
         strengths = [
-            "Modular architecture with segregated service layers.",
-            "Structured error handling in core endpoints.",
-            "Use of modern language features and frameworks."
+            "Modular project structure checked with language- and framework-aware rules.",
+            "Secrets and sensitive tokens are redacted before external AI inspection.",
+            "Code suggestions undergo syntax, applicability, and language validation prior to approval.",
         ]
         top_risks = list({f.title for f in priority_findings[:4]})
 
-        # Grade calculation
-        crit_count = sum(1 for f in findings if f.severity == "CRITICAL")
-        high_count = sum(1 for f in findings if f.severity == "HIGH")
-        
-        if crit_count > 2:
-            grade = "D+"
-        elif crit_count > 0 or high_count > 3:
-            grade = "C"
-        elif high_count > 0:
-            grade = "B"
-        else:
-            grade = "A-"
+        risk_score, _, active_counts = calculate_risk_score(findings)
+        grade = compute_quality_grade(risk_score, active_counts)
 
-        # Determine readable model display
         cfg = user_settings or {}
         p = (cfg.get("ai_provider") or settings.AI_PROVIDER or "local").lower()
         groq_model = cfg.get("groq_model") or settings.GROQ_MODEL
@@ -130,20 +167,79 @@ class AiReviewEngine:
             overall_code_quality_grade=grade,
             key_strengths=strengths,
             top_risks=top_risks,
-            recommendations=recommendations
+            recommendations=recommendations,
         )
+
+    @classmethod
+    def _build_redacted_llm_prompt(
+        cls,
+        finding: Finding,
+        orig_code: str,
+        code_ctx: Dict[str, Any],
+    ) -> str:
+        """Builds a structured, secret-redacted prompt with full language & framework context."""
+        safe_orig = GovernanceEngine.sanitize_code_for_ai(orig_code)
+        safe_imports = GovernanceEngine.sanitize_code_for_ai(code_ctx.get("imports", "") or "None detected")
+        safe_scope = GovernanceEngine.sanitize_code_for_ai(code_ctx.get("surrounding_scope", "") or safe_orig)
+        safe_desc = GovernanceEngine.sanitize_code_for_ai(finding.description or "")
+        safe_title = GovernanceEngine.sanitize_code_for_ai(finding.title or "")
+        proj_ctx_str = GovernanceEngine.sanitize_code_for_ai(
+            json.dumps(code_ctx.get("project_context", {}), default=str)
+        )
+
+        lang = code_ctx.get("language", "Unknown")
+        fw = code_ctx.get("framework", "General")
+
+        return f"""You are a senior application security engineer and code reviewer.
+Analyze this security/quality finding strictly in the context of the target language and framework.
+
+CRITICAL CONSTRAINTS:
+1. Target language is "{lang}" and framework is "{fw}".
+2. Suggested code MUST be valid "{lang}" ({fw}) syntax matching the surrounding file.
+3. NEVER output JavaScript, React JSX, or Node.js code for Python/Streamlit files, and never mix unrelated languages.
+4. Preserve surrounding code and functionality. Do NOT output placeholder code, TODOs, comments-only fixes, or generic unrelated examples.
+5. If a safe, directly applicable fix cannot be synthesized without broader architectural changes, set "suggested_code" to "" and "human_review_required" to true.
+
+Context:
+- File Path: {finding.file_path} (Line {finding.line_number or 1})
+- Language: {lang}
+- Framework: {fw}
+- Relevant Imports:
+{safe_imports}
+- Project Context: {proj_ctx_str}
+- Finding Title: {safe_title}
+- Rule ID: {finding.rule_id} | Severity: {finding.severity} | Category: {finding.category}
+- Finding Description: {safe_desc}
+- Vulnerable Code:
+{safe_orig}
+- Surrounding Function / Scope:
+{safe_scope}
+
+Respond ONLY with valid JSON with these exact keys:
+{{
+  "issue_explanation": "clear technical explanation of the issue in {lang}/{fw}",
+  "root_cause": "root cause in this code context",
+  "confidence": 0.85,
+  "original_code": "exact vulnerable line(s) from the file",
+  "suggested_code": "exact {lang} replacement code (or empty string if manual review required)",
+  "explanation_of_changes": "why these changes fix the flaw while preserving behavior",
+  "applicable_language": "{lang}",
+  "human_review_required": true,
+  "safety_notes": "verification and regression checks"
+}}
+"""
 
     @classmethod
     async def _call_llm_for_review(
         cls,
         finding: Finding,
         orig_code: str,
-        code_context: str,
+        code_ctx: Dict[str, Any],
         user_settings: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Tuple[str, str, str, str]]:
+    ) -> Optional[Dict[str, Any]]:
         """
-        Queries configured AI provider (Groq, Ollama Qwen 2.5, OpenAI) to generate
-        remediation patches and explanations. Gracefully falls back on timeout or error.
+        Queries configured AI provider (Groq, Ollama, OpenAI) with redacted rich context.
+        Returns a structured dictionary or None on local/fallback.
         """
         cfg = user_settings or {}
         provider = (cfg.get("ai_provider") or settings.AI_PROVIDER or "local").lower()
@@ -156,31 +252,32 @@ class AiReviewEngine:
         openai_key = cfg.get("openai_api_key") or settings.OPENAI_API_KEY
         openai_model = cfg.get("openai_model") or settings.OPENAI_MODEL
 
-        prompt = f"""You are an elite application security engineer and code reviewer.
-Analyze this security finding and provide a robust remediation fix.
+        prompt = cls._build_redacted_llm_prompt(finding, orig_code, code_ctx)
 
-Finding Details:
-- Title: {finding.title}
-- Rule: {finding.rule_id}
-- Severity: {finding.severity}
-- Category: {finding.category}
-- Description: {finding.description}
-- Vulnerable Code: {orig_code}
-- Context Snippet:
-{code_context}
-
-Respond ONLY with valid JSON with the exact keys:
-{{
-  "suggested_code": "the exact secure replacement code for the vulnerable lines",
-  "explanation": "concise explanation of the security risk and why this fix works",
-  "root_cause": "technical root cause of the flaw",
-  "safety_notes": "guidelines to verify this fix and avoid regressions"
-}}
-Do not include markdown fences outside the JSON.
-"""
+        def _parse_json_response(content: str, default_lang: str) -> Optional[Dict[str, Any]]:
+            parsed = json.loads(_strip_code_fences(content))
+            if not isinstance(parsed, dict):
+                return None
+            try:
+                conf = float(parsed.get("confidence", 0.75))
+            except (TypeError, ValueError):
+                conf = 0.75
+            conf = max(0.0, min(1.0, conf))
+            return {
+                "issue_explanation": parsed.get("issue_explanation") or parsed.get("explanation") or finding.description,
+                "root_cause": parsed.get("root_cause") or "Security or quality defect identified by AI review.",
+                "confidence": conf,
+                "original_code": parsed.get("original_code") or orig_code,
+                "suggested_code": _strip_code_fences(parsed.get("suggested_code") or ""),
+                "explanation_of_changes": parsed.get("explanation_of_changes") or parsed.get("explanation") or finding.description,
+                "applicable_language": parsed.get("applicable_language") or default_lang,
+                "human_review_required": bool(parsed.get("human_review_required", True)),
+                "safety_notes": parsed.get("safety_notes") or "Verify patch with automated tests and code review.",
+            }
 
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            lang = code_ctx.get("language", "Unknown")
+            async with httpx.AsyncClient(timeout=8.0) as client:
                 if provider == "groq" and groq_key:
                     resp = await client.post(
                         "https://api.groq.com/openai/v1/chat/completions",
@@ -191,23 +288,16 @@ Do not include markdown fences outside the JSON.
                         json={
                             "model": groq_model,
                             "messages": [
-                                {"role": "system", "content": "You are a code security assistant that outputs strictly JSON."},
-                                {"role": "user", "content": prompt}
+                                {"role": "system", "content": "You are a language-strict security code reviewer outputting only JSON."},
+                                {"role": "user", "content": prompt},
                             ],
-                            "temperature": 0.2,
-                            "response_format": {"type": "json_object"}
-                        }
+                            "temperature": 0.15,
+                            "response_format": {"type": "json_object"},
+                        },
                     )
                     if resp.status_code == 200:
-                        data = resp.json()
-                        content = data["choices"][0]["message"]["content"]
-                        parsed = json.loads(content)
-                        return (
-                            parsed.get("suggested_code", orig_code),
-                            parsed.get("explanation", finding.description),
-                            parsed.get("root_cause", "Insecure programming pattern identified by Groq model."),
-                            parsed.get("safety_notes", "Verify patch with automated regression and integration tests.")
-                        )
+                        content = resp.json()["choices"][0]["message"]["content"]
+                        return _parse_json_response(content, lang)
 
                 elif provider == "ollama":
                     resp = await client.post(
@@ -215,23 +305,16 @@ Do not include markdown fences outside the JSON.
                         json={
                             "model": ollama_model,
                             "messages": [
-                                {"role": "system", "content": "You are a code security assistant that outputs strictly JSON."},
-                                {"role": "user", "content": prompt}
+                                {"role": "system", "content": "You are a language-strict security code reviewer outputting only JSON."},
+                                {"role": "user", "content": prompt},
                             ],
                             "stream": False,
-                            "format": "json"
-                        }
+                            "format": "json",
+                        },
                     )
                     if resp.status_code == 200:
-                        data = resp.json()
-                        content = data.get("message", {}).get("content", "")
-                        parsed = json.loads(content)
-                        return (
-                            parsed.get("suggested_code", orig_code),
-                            parsed.get("explanation", finding.description),
-                            parsed.get("root_cause", f"Insecure pattern identified by Ollama ({ollama_model})."),
-                            parsed.get("safety_notes", "Verify patch with automated regression and integration tests.")
-                        )
+                        content = resp.json().get("message", {}).get("content", "")
+                        return _parse_json_response(content, lang)
 
                 elif provider == "openai" and openai_key:
                     resp = await client.post(
@@ -243,25 +326,18 @@ Do not include markdown fences outside the JSON.
                         json={
                             "model": openai_model,
                             "messages": [
-                                {"role": "system", "content": "You are a code security assistant that outputs strictly JSON."},
-                                {"role": "user", "content": prompt}
+                                {"role": "system", "content": "You are a language-strict security code reviewer outputting only JSON."},
+                                {"role": "user", "content": prompt},
                             ],
-                            "temperature": 0.2,
-                            "response_format": {"type": "json_object"}
-                        }
+                            "temperature": 0.15,
+                            "response_format": {"type": "json_object"},
+                        },
                     )
                     if resp.status_code == 200:
-                        data = resp.json()
-                        content = data["choices"][0]["message"]["content"]
-                        parsed = json.loads(content)
-                        return (
-                            parsed.get("suggested_code", orig_code),
-                            parsed.get("explanation", finding.description),
-                            parsed.get("root_cause", "Insecure programming pattern identified by OpenAI model."),
-                            parsed.get("safety_notes", "Verify patch with automated regression and integration tests.")
-                        )
+                        content = resp.json()["choices"][0]["message"]["content"]
+                        return _parse_json_response(content, lang)
         except Exception as e:
-            logger.warning(f"Live LLM call to {provider} failed, falling back to local engine: {e}")
+            logger.warning(f"Live LLM call to {provider} failed, falling back to local rule engine: {e}")
 
         return None
 
@@ -269,172 +345,414 @@ Do not include markdown fences outside the JSON.
     async def _generate_single_review(
         cls,
         finding: Finding,
-        code_context: str,
         file_lines: List[str],
         scan_id: str,
         user_settings: Optional[Dict[str, Any]] = None,
+        project_context: Optional[Dict[str, Any]] = None,
     ) -> Optional[AiReviewItem]:
-        """Generates tailored patch and explanation based on rule category and finding details."""
+        """
+        Generates a structured, validated recommendation with a real unified diff
+        or marks it 'Manual review required' if no safe language-compatible fix can be verified.
+        """
         line_num = finding.line_number or 1
-        orig_code = finding.code_snippet or (file_lines[line_num - 1].strip() if file_lines and line_num <= len(file_lines) else "")
-        
-        # Try configured LLM (Groq / Ollama Qwen 2.5 / OpenAI), fallback to high-accuracy deterministic rules
-        llm_result = await cls._call_llm_for_review(
-            finding, orig_code, code_context, user_settings=user_settings
+        file_content = "".join(file_lines)
+        raw_line = file_lines[line_num - 1].rstrip("\r\n") if file_lines and 1 <= line_num <= len(file_lines) else ""
+        orig_code = (finding.code_snippet or raw_line).strip()
+        if orig_code not in file_content and raw_line.strip():
+            orig_code = raw_line.strip()
+
+        code_ctx = extract_code_context(
+            finding.file_path or "",
+            file_lines,
+            line_num,
+            orig_code,
+            project_context=project_context,
         )
-        if llm_result:
-            suggested_code, explanation, root_cause, safety_notes = llm_result
+        language = code_ctx["language"]
+        framework = code_ctx["framework"]
+        fp_likely, fp_reason = assess_contextual_false_positive(
+            finding, finding.file_path or "", file_lines, language, framework
+        )
+
+        # 1. Try external AI provider if configured
+        llm_res = await cls._call_llm_for_review(finding, orig_code, code_ctx, user_settings=user_settings)
+
+        suggestion_source = SuggestionSourceEnum.RULE_BASED.value
+        validation_status = ValidationStatusEnum.MANUAL_REVIEW_REQUIRED.value
+        validation_details: List[str] = []
+        manual_review_reason: Optional[str] = None
+        human_review_required = True
+        confidence_score = 0.85
+
+        suggested_code: Optional[str] = None
+        issue_explanation = finding.description
+        change_explanation = ""
+        root_cause = finding.description
+        safety_notes = finding.remediation_guidance or "Verify changes against existing tests."
+        matched_orig = orig_code
+        patched_content: Optional[str] = None
+
+        if llm_res is not None:
+            suggestion_source = SuggestionSourceEnum.AI_GENERATED.value
+            issue_explanation = llm_res["issue_explanation"]
+            change_explanation = llm_res["explanation_of_changes"]
+            root_cause = llm_res["root_cause"]
+            safety_notes = llm_res["safety_notes"]
+            confidence_score = llm_res["confidence"]
+            human_review_required = True if llm_res["human_review_required"] else True
+            candidate_sug = (llm_res.get("suggested_code") or "").strip()
+            candidate_orig = (llm_res.get("original_code") or orig_code).strip() or orig_code
+
+            if candidate_sug:
+                val = validate_patch_recommendation(
+                    file_path=finding.file_path or "",
+                    file_content=file_content,
+                    expected_language=language,
+                    original_code=candidate_orig,
+                    suggested_code=candidate_sug,
+                    llm_applicable_language=llm_res.get("applicable_language"),
+                    suggestion_source=SuggestionSourceEnum.AI_GENERATED.value,
+                    line_number=line_num,
+                )
+                validation_details.extend(val["reasons"])
+                if val["is_valid"]:
+                    suggested_code = val["applied_suggested"]
+                    matched_orig = val["matched_original"]
+                    patched_content = val["patched_content"]
+                    validation_status = val["validation_status"]
+                else:
+                    validation_status = ValidationStatusEnum.REJECTED.value
+                    manual_review_reason = (
+                        "Manual review required: AI-generated suggestion failed validation ("
+                        + "; ".join(val["reasons"])
+                        + ")"
+                    )
+                    confidence_score = min(confidence_score, 0.4)
+            else:
+                validation_status = ValidationStatusEnum.MANUAL_REVIEW_REQUIRED.value
+                manual_review_reason = "Manual review required"
+                validation_details.append("AI reviewer determined automated code replacement requires manual design review.")
         else:
-            suggested_code, explanation, root_cause, safety_notes = cls._craft_patch_and_explanation(finding, orig_code)
+            # 2. Deterministic language- and framework-aware rule engine
+            rule_res = cls._craft_language_aware_rule_patch(finding, orig_code, code_ctx, file_content)
+            candidate_sug, change_explanation, root_cause, safety_notes, confidence_score, rule_manual_reason = rule_res
+            issue_explanation = finding.description
 
-        # Generate standard unified diff
-        diff_lines = list(difflib.unified_diff(
-            [orig_code + "\n"],
-            [suggested_code + "\n"],
-            fromfile=f"a/{finding.file_path}",
-            tofile=f"b/{finding.file_path}",
-            lineterm=""
-        ))
-        diff_text = "\n".join(diff_lines) if diff_lines else f"- {orig_code}\n+ {suggested_code}"
+            if candidate_sug:
+                val = validate_patch_recommendation(
+                    file_path=finding.file_path or "",
+                    file_content=file_content,
+                    expected_language=language,
+                    original_code=orig_code,
+                    suggested_code=candidate_sug,
+                    llm_applicable_language=language,
+                    suggestion_source=SuggestionSourceEnum.RULE_BASED.value,
+                    line_number=line_num,
+                )
+                validation_details.extend(val["reasons"])
+                if val["is_valid"]:
+                    suggestion_source = SuggestionSourceEnum.RULE_BASED.value
+                    suggested_code = val["applied_suggested"]
+                    matched_orig = val["matched_original"]
+                    patched_content = val["patched_content"]
+                    validation_status = val["validation_status"]
+                    human_review_required = True
+                else:
+                    suggestion_source = SuggestionSourceEnum.MANUAL_REVIEW_REQUIRED.value
+                    validation_status = ValidationStatusEnum.MANUAL_REVIEW_REQUIRED.value
+                    manual_review_reason = (
+                        "Manual review required: rule-based patch could not be safely applied ("
+                        + "; ".join(val["reasons"])
+                        + ")"
+                    )
+            else:
+                suggestion_source = SuggestionSourceEnum.MANUAL_REVIEW_REQUIRED.value
+                validation_status = ValidationStatusEnum.MANUAL_REVIEW_REQUIRED.value
+                manual_review_reason = rule_manual_reason or "Manual review required"
+                validation_details.append(manual_review_reason)
 
-        patch = PatchSuggestion(
-            id=f"patch-{uuid.uuid4().hex[:6]}",
-            file_path=finding.file_path or "unknown",
-            line_start=line_num,
-            line_end=line_num,
-            original_code=orig_code,
-            suggested_code=suggested_code,
-            diff_unified=diff_text,
-            explanation=explanation,
-            safety_notes=safety_notes,
-            status=ReviewActionEnum.PENDING
-        )
+        patch: Optional[PatchSuggestion] = None
+        if suggested_code and patched_content is not None:
+            real_diff = build_real_unified_diff(finding.file_path or "unknown", file_content, patched_content)
+            patch = PatchSuggestion(
+                id=f"patch-{uuid.uuid4().hex[:6]}",
+                file_path=finding.file_path or "unknown",
+                line_start=line_num,
+                line_end=line_num,
+                original_code=matched_orig,
+                suggested_code=suggested_code,
+                diff_unified=real_diff,
+                explanation=change_explanation or issue_explanation,
+                safety_notes=safety_notes,
+                applicable_language=language,
+                applicable_framework=framework,
+                suggestion_source=suggestion_source,
+                validation_status=validation_status,
+                validation_details=validation_details,
+                status=ReviewActionEnum.PENDING,
+            )
+
+        if fp_likely:
+            confidence_score = min(confidence_score, 0.45)
 
         return AiReviewItem(
             id=f"rev-{uuid.uuid4().hex[:8]}",
             scan_id=scan_id,
             file_path=finding.file_path or "unknown",
             line_number=line_num,
-            title=f"Fix for {finding.title}",
+            title=f"Review for {finding.title}",
             linked_finding_id=finding.id,
             severity=finding.severity,
             category=finding.category,
-            explanation_simple=explanation,
+            explanation_simple=change_explanation or issue_explanation,
+            issue_explanation=issue_explanation,
             root_cause=root_cause,
             patch=patch,
-            maintainability_impact="High: Replaces insecure pattern with robust, parameterized, and compliant syntax.",
-            confidence_score=0.96,
-            status=ReviewActionEnum.PENDING
+            maintainability_impact=(
+                "High: Language-verified remediation patch available for developer approval."
+                if patch
+                else "Manual review required before modifying source code."
+            ),
+            confidence_score=round(confidence_score, 2),
+            confidence_label=_confidence_label(confidence_score),
+            applicable_language=language,
+            applicable_framework=framework,
+            suggestion_source=suggestion_source,
+            validation_status=validation_status,
+            validation_details=validation_details,
+            human_review_required=human_review_required,
+            manual_review_reason=manual_review_reason,
+            contextual_false_positive_likely=fp_likely,
+            false_positive_reason=fp_reason,
+            status=ReviewActionEnum.PENDING,
         )
 
     @staticmethod
-    def _craft_patch_and_explanation(finding: Finding, orig_code: str) -> Tuple[str, str, str, str]:
-        """Generates high-precision secure replacement code and security explanations."""
-        title_lower = (finding.title + " " + finding.rule_id).lower()
+    def _craft_language_aware_rule_patch(
+        finding: Finding,
+        orig_code: str,
+        code_ctx: Dict[str, Any],
+        file_content: str,
+    ) -> Tuple[Optional[str], str, str, str, float, Optional[str]]:
+        """
+        Generates strictly language- and framework-compatible rule patches derived from
+        actual source code. Never returns cross-language snippets, placeholder code, or
+        comment-only stubs; returns None + 'Manual review required' when uncertain.
+        """
+        rule_id = (finding.rule_id or "").upper()
+        title_lower = f"{finding.title} {rule_id}".lower()
+        language = code_ctx.get("language", "Unknown")
+        framework = code_ctx.get("framework", "General")
+        file_path_lower = (finding.file_path or "").lower()
 
-        if "sql" in title_lower:
-            root_cause = "Direct string formatting or parameter interpolation in SQL queries bypasses database query parser sanitization."
-            explanation = "SQL injection allows attackers to bypass authentication, dump sensitive database tables, or execute administrative commands."
-            if "cursor.execute" in orig_code or "query" in orig_code:
-                suggested_code = "# Secure parameterized query\ncursor.execute('SELECT * FROM users WHERE id = %s AND status = %s', (user_id, 'active'))"
-            else:
-                suggested_code = "db.query('SELECT * FROM table WHERE id = $1', [param_id])"
-            safety = "Always use query parameter tuples or ORM query builders. Never use f-strings or '%' operators in SQL."
+        # 1. Hardcoded Credentials & API Keys
+        if (
+            "gitleaks" in rule_id.lower()
+            or "ai-exposed-key" in rule_id.lower()
+            or "secret" in title_lower
+            or "api key" in title_lower
+            or "aws" in title_lower
+        ):
+            root_cause = "Cleartext credential embedded directly in source code."
+            explanation = "Credentials stored in source code can be exposed via version control and logs; load them from environment variables instead."
+            safety = "Configure the corresponding environment variable in deployment secrets and revoke the exposed credential."
 
-        elif "secret" in title_lower or "gitleaks" in title_lower or "api key" in title_lower or "aws" in title_lower:
-            root_cause = "Cleartext credential embedded directly in version-controlled source code."
-            explanation = "Exposed secrets can be harvested by malicious actors to compromise cloud infrastructure, billing accounts, or APIs."
-            suggested_code = "# Load credential securely from environment variables\nAPI_KEY = os.getenv('SERVICE_API_KEY')\nif not API_KEY:\n    raise ValueError('SERVICE_API_KEY environment variable is required')"
-            safety = "Store secrets in .env (included in .gitignore), AWS Secrets Manager, or HashiCorp Vault."
+            if language == "Python":
+                m_assign = re.match(r"^([A-Za-z_][\w]*)\s*=\s*['\"][^'\"]+['\"]", orig_code.strip())
+                m_aws = re.search(r"['\"](?:A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}['\"]", orig_code)
+                m_openai = re.search(r"['\"](?:sk-[a-zA-Z0-9]{16,64}|sk-proj-[a-zA-Z0-9_-]{20,160})['\"]", orig_code)
+                if m_aws and m_assign:
+                    env_name = m_assign.group(1).upper()
+                    sug = re.sub(
+                        r"['\"](?:A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}['\"]",
+                        f"os.getenv('{env_name}', '')",
+                        orig_code,
+                    )
+                    if "import os" not in file_content:
+                        sug = f"import os\n{sug}"
+                    return sug, f"Replaced hardcoded AWS credential with Python os.getenv('{env_name}', '').", root_cause, safety, 0.92, None
+                if m_openai:
+                    var_name = m_assign.group(1).upper() if m_assign else "OPENAI_API_KEY"
+                    sug = re.sub(
+                        r"['\"](?:sk-[a-zA-Z0-9]{16,64}|sk-proj-[a-zA-Z0-9_-]{20,160})['\"]",
+                        f"os.getenv('{var_name}', '')",
+                        orig_code,
+                    )
+                    if sug != orig_code:
+                        if "import os" not in file_content:
+                            sug = f"import os\n{sug}"
+                        return sug, f"Replaced hardcoded AI key literal with os.getenv('{var_name}', '').", root_cause, safety, 0.92, None
+                if m_assign:
+                    env_name = m_assign.group(1).upper()
+                    sug = f"{m_assign.group(1)} = os.getenv('{env_name}', '')"
+                    if "import os" not in file_content:
+                        sug = f"import os\n{sug}"
+                    return sug, f"Externalized secret assignment '{m_assign.group(1)}' to environment lookup.", root_cause, safety, 0.88, None
 
-        elif "command" in title_lower or "exec" in title_lower:
-            root_cause = "Passing unfiltered user input into shell execution functions (`os.system` or `exec`)."
-            explanation = "Command injection enables remote attackers to execute arbitrary system commands with the privileges of the web application."
-            suggested_code = "# Execute with explicit argument list and shell=False\nimport subprocess\nresult = subprocess.run(['ping', '-c', '1', safe_hostname], capture_output=True, text=True, check=True)"
-            safety = "Do not use shell=True. Pass sanitized arguments as a list to prevent shell metacharacter interpretation."
+            elif language in {"JavaScript", "TypeScript"}:
+                m_js = re.match(r"^((?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)['\"][^'\"]+['\"](;?)$", orig_code.strip())
+                if m_js:
+                    env_name = m_js.group(2).upper()
+                    sug = f"{m_js.group(1)}process.env.{env_name} || ''{m_js.group(3)}"
+                    return sug, f"Externalized credential '{m_js.group(2)}' to process.env.{env_name}.", root_cause, safety, 0.86, None
 
-        elif "deserialization" in title_lower or "pickle" in title_lower:
-            root_cause = "Unrestricted deserialization of untrusted payloads through Python pickle or unsafe YAML loader."
-            explanation = "Insecure deserialization allows arbitrary code execution during payload unpacking via Python's `__reduce__` method."
-            suggested_code = "# Use safe JSON deserialization\nimport json\ndata = json.loads(payload_str)"
-            safety = "Use JSON or `yaml.safe_load()` for transferring data across untrusted network boundaries."
+            return (
+                None,
+                explanation,
+                root_cause,
+                safety,
+                0.7,
+                f"Manual review required: externalize credential in {language} using environment variables or a secret manager.",
+            )
 
-        elif "xss" in title_lower or "innerhtml" in title_lower:
-            root_cause = "Unsanitized user content inserted directly into DOM tree or HTML response."
-            explanation = "XSS allows attackers to execute arbitrary JavaScript in the victim's browser session to steal cookies or hijack accounts."
-            suggested_code = "// Use textContent or DOMPurify\nelement.textContent = sanitizedUserInput;\n// Or with React:\n<div>{userInput}</div>"
-            safety = "Always contextually encode or use trusted sanitizers like DOMPurify before rendering HTML."
+        # 2. SQL Injection (strictly language-matched)
+        if "sqli" in rule_id or "sql injection" in title_lower:
+            root_cause = "String interpolation inside a raw SQL statement allows untrusted input to alter query logic."
+            explanation = "Use parameterized SQL placeholders rather than formatting user inputs directly into query strings."
+            safety = "Confirm your database driver placeholder style (`%s` for psycopg2/MySQLdb, `?` for sqlite3)."
 
-        elif "dependency" in title_lower or "vulnerable" in title_lower:
-            root_cause = "Third-party dependency contains a publicly disclosed CVE vulnerability."
-            explanation = "Vulnerable dependencies introduce known exploit vectors into the application runtime."
-            suggested_code = f"# Upgrade dependency to latest secure version\n# See remediation in finding: {finding.remediation_guidance}"
-            safety = "Run regular automated dependency audits (`npm audit` or `pip audit`) in CI/CD."
+            if language == "Python":
+                m_sql = re.sub(
+                    r'f(["\'])SELECT\s+\*\s+FROM\s+(\w+)\s+WHERE\s+(\w+)\s*=\s*[\'"]?\{(\w+)\}[\'"]?\1',
+                    r'"SELECT * FROM \2 WHERE \3 = %s", (\4,)',
+                    orig_code,
+                )
+                if m_sql != orig_code:
+                    return (
+                        m_sql,
+                        "Converted f-string SQL interpolation into a parameterized Python SQL tuple.",
+                        root_cause,
+                        safety,
+                        0.9,
+                        None,
+                    )
+            return (
+                None,
+                explanation,
+                root_cause,
+                safety,
+                0.65,
+                f"Manual review required: parameterize SQL query in {language} ({framework}) according to your database driver.",
+            )
 
-        elif "ssrf" in title_lower:
-            root_cause = "Outbound HTTP request executes against user-controlled URL without IP or domain whitelisting."
-            explanation = "SSRF allows attackers to query internal network services (e.g., AWS IMDS 169.254.169.254, internal databases, or microservices)."
-            suggested_code = "# Whitelist validated target domains\nALLOWED_DOMAINS = ['api.example.com', 'trusted-partner.com']\nparsed = urlparse(target_url)\nif parsed.netloc not in ALLOWED_DOMAINS:\n    raise ValueError('Target host not permitted')\nresponse = requests.get(target_url, timeout=5)"
-            safety = "Validate scheme (HTTPS only), whitelist hostnames, and block private IP ranges (127.0.0.1, 10.0.0.0/8, 169.254.169.254)."
+        # 3. Streamlit / Python XSS vs JS DOM XSS (STRICT SEPARATION)
+        if "streamlit-xss" in rule_id.lower() or (
+            language == "Python" and framework == "Streamlit" and ("xss" in title_lower or "unsafe_allow_html" in orig_code)
+        ):
+            root_cause = "Rendering raw HTML via Streamlit's `unsafe_allow_html=True` bypasses Streamlit's built-in output escaping."
+            explanation = (
+                "In Python Streamlit apps, `unsafe_allow_html=True` can expose users to Cross-Site Scripting (XSS) if untrusted text is interpolated. "
+                "Prefer native Streamlit components (`st.write`, `st.text`, `st.markdown` without `unsafe_allow_html=True`) or sanitize dynamic values with Python `html.escape()` / `bleach.clean()`."
+            )
+            safety = "Verify UI rendering visually in Streamlit after removing raw HTML or escaping dynamic variables."
 
-        elif "idor" in title_lower or "access control" in title_lower:
-            root_cause = "Direct database lookup by entity ID without verifying requesting user ownership or organization tenancy."
-            explanation = "Insecure Direct Object Reference (IDOR) allows attackers to read or mutate other users' private records by manipulating IDs."
-            suggested_code = "# Verify object ownership\nitem = db.items.find_one({'id': target_id, 'owner_id': current_user.id})\nif not item:\n    raise HTTPException(status_code=404, detail='Item not found or unauthorized')"
-            safety = "Always scope resource queries by `current_user.id` or `current_tenant_id`."
+            m_plain = re.match(
+                r"^((?:st\.(?:markdown|write|caption))\s*\(\s*[^,]+?)\s*,\s*unsafe_allow_html\s*=\s*True\s*(\))$",
+                orig_code.strip(),
+            )
+            if m_plain and "<" not in orig_code and ">" not in orig_code:
+                sug = f"{m_plain.group(1)}{m_plain.group(2)}"
+                return (
+                    sug,
+                    "Removed `unsafe_allow_html=True` from Streamlit Python call so Streamlit renders safe escaped Markdown/text.",
+                    root_cause,
+                    safety,
+                    0.88,
+                    None,
+                )
 
-        elif "zero" in title_lower or "division" in title_lower:
-            root_cause = "Explicit or unchecked division/modulo by zero."
-            explanation = "Division by zero crashes application threads with a ZeroDivisionError."
-            suggested_code = "if denominator == 0:\n    result = 0.0  # Or handle with fallback\nelse:\n    result = numerator / denominator"
-            safety = "Always validate divisors are non-zero before arithmetic operations."
+            return (
+                None,
+                explanation,
+                root_cause,
+                safety,
+                0.7,
+                "Manual review required: review Streamlit raw HTML usage in Python; escape dynamic inputs with `html.escape()` or use native Streamlit layout components.",
+            )
 
-        elif "unused import" in title_lower:
-            root_cause = "Module imported but never referenced in active code."
-            explanation = "Unused imports clutter namespaces, increase initialization overhead, and cause confusing dependency coupling."
-            suggested_code = "# Remove unused import statement"
-            safety = "Clean unused imports regularly with autofixers (autoflake, ruff, or ESLint)."
+        if "dom-xss" in rule_id.lower() or (language in {"JavaScript", "TypeScript"} and "innerhtml" in orig_code.lower()):
+            root_cause = "Assigning untrusted content to `innerHTML` executes embedded HTML/JavaScript in the browser."
+            explanation = "Using `textContent` renders plain text safely without parsing HTML or executing scripts."
+            safety = "If formatted HTML is intentionally required, sanitize the string with DOMPurify before rendering."
+            if ".innerHTML" in orig_code:
+                sug = orig_code.replace(".innerHTML", ".textContent")
+                return sug, "Replaced `.innerHTML` assignment with safe `.textContent` in JavaScript/TypeScript.", root_cause, safety, 0.9, None
+            return (
+                None,
+                explanation,
+                root_cause,
+                safety,
+                0.65,
+                f"Manual review required: sanitize DOM/JSX sink in {language} ({framework}) with DOMPurify or safe component bindings.",
+            )
 
-        elif "unused" in title_lower and "variable" in title_lower:
-            root_cause = "Variable assigned a value that is never subsequently read."
-            explanation = "Unused variables indicate incomplete logic or dead computation."
-            suggested_code = "# Discard return value with underscore or remove assignment:\n_ = compute_value()"
-            safety = "Use `_` for intentionally unused variables."
+        # 4. Insecure Deserialization (Python)
+        if ("deserial" in title_lower or "pickle" in rule_id.lower()) and language == "Python":
+            root_cause = "Deserializing untrusted payloads with `pickle` or unsafe `yaml.load` allows arbitrary Python object execution."
+            explanation = "Safe formats like JSON (`json.loads`) or `yaml.safe_load` prevent object instantiation gadgets."
+            safety = "Ensure serialized payloads use JSON or SafeLoader-compatible structures."
+            if "pickle.loads(" in orig_code:
+                sug = orig_code.replace("pickle.loads(", "json.loads(")
+                if "import json" not in file_content:
+                    sug = f"import json\n{sug}"
+                return sug, "Replaced `pickle.loads(` with `json.loads(` in Python.", root_cause, safety, 0.87, None
+            m_yaml = re.sub(r"\byaml\.load\s*\(([^,)]+)\)", r"yaml.safe_load(\1)", orig_code)
+            if m_yaml != orig_code:
+                return m_yaml, "Replaced unsafe `yaml.load(...)` with `yaml.safe_load(...)` in Python.", root_cause, safety, 0.9, None
+            return (
+                None,
+                explanation,
+                root_cause,
+                safety,
+                0.7,
+                "Manual review required: validate model/artifact checksums or migrate to `json.loads` / `yaml.safe_load` / `safetensors`.",
+            )
 
-        elif "infinite loop" in title_lower:
-            root_cause = "While loop with condition True lacking break, return, or termination condition."
-            explanation = "Infinite loops lock server CPU threads at 100% and cause Denial of Service (DoS)."
-            suggested_code = "while has_more_work:\n    process_next_batch()\n    if is_complete():\n        break"
-            safety = "Always include explicit loop termination conditions or max iteration guards."
+        # 5. Weak Cryptographic Hash (Python)
+        if "weak-hash" in rule_id.lower() and language == "Python":
+            root_cause = "MD5 and SHA-1 are cryptographically broken against collision attacks."
+            explanation = "Replaced weak hash algorithm with SHA-256."
+            safety = "Ensure downstream consumers/stored digests are updated if switching hash lengths."
+            if "hashlib.md5(" in orig_code or "hashlib.sha1(" in orig_code:
+                sug = orig_code.replace("hashlib.md5(", "hashlib.sha256(").replace("hashlib.sha1(", "hashlib.sha256(")
+                return sug, "Upgraded Python hash call from MD5/SHA-1 to SHA-256.", root_cause, safety, 0.88, None
 
-        elif "complexity" in title_lower:
-            root_cause = "Excessive branching, nested loops, and conditional statements in a single function."
-            explanation = "High cyclomatic complexity makes code error-prone, hard to test, and difficult to maintain."
-            suggested_code = "# Refactor into smaller single-responsibility helper functions\ndef process_subtask(data):\n    # Isolated sub-logic\n    return result"
-            safety = "Aim for cyclomatic complexity <= 10 per function."
+        # 6. Vulnerable Dependency in requirements.txt
+        if file_path_lower.endswith("requirements.txt") and ("dependency" in title_lower or "osv" in rule_id.lower() or "cve" in title_lower):
+            upgrades = {
+                "pyyaml": "pyyaml>=6.0.1",
+                "urllib3": "urllib3>=2.0.7",
+                "requests": "requests>=2.31.0",
+                "django": "django>=4.2.14",
+                "flask": "flask>=2.3.3",
+            }
+            stripped = orig_code.strip().lower()
+            for pkg, fixed in upgrades.items():
+                if stripped.startswith(f"{pkg}=="):
+                    return (
+                        fixed,
+                        f"Updated vulnerable pin `{orig_code.strip()}` to `{fixed}` in requirements.txt.",
+                        "Pinned dependency version has a known security vulnerability.",
+                        "Run regression tests and reinstall dependencies after upgrading package versions.",
+                        0.93,
+                        None,
+                    )
 
-        elif "bare except" in title_lower or "broad exception" in title_lower:
-            root_cause = "Catching all exceptions indiscriminately via bare `except:` or `except BaseException:`."
-            explanation = "Suppressing all exceptions hides critical errors, bugs, and system termination signals."
-            suggested_code = "try:\n    perform_action()\nexcept (ValueError, KeyError) as err:\n    logger.warning(f'Expected error handled: {err}')"
-            safety = "Always catch specific exception types and log error details."
+        # 7. Default: Honest Manual Review Required (no fabricated placeholder/generic code)
+        return (
+            None,
+            finding.description,
+            f"Pattern flagged in {language} ({framework}) by rule `{finding.rule_id}`.",
+            finding.remediation_guidance or "Review surrounding control flow and apply framework-appropriate remediation.",
+            0.6,
+            f"Manual review required: reliable automated patch is not available for `{finding.rule_id}` in {language} ({framework}).",
+        )
 
-        elif "mutable default" in title_lower:
-            root_cause = "Default parameter is initialized to a mutable data structure (list/dict/set)."
-            explanation = "Python shares default mutable objects across all function calls, leading to cross-call data pollution."
-            suggested_code = "def my_function(items=None):\n    if items is None:\n        items = []"
-            safety = "Never use `[]` or `{}` as default parameter values in Python functions."
-
-        elif "rag" in title_lower:
-            root_cause = "Vector similarity search executed without tenant ID metadata filter."
-            explanation = "Missing tenant scoping enables cross-tenant data leakage in multi-tenant RAG architectures."
-            suggested_code = "docs = vector_store.similarity_search(\n    query=user_prompt,\n    filter={'tenant_id': current_user.tenant_id}\n)"
-            safety = "Enforce metadata-based multi-tenant ACL filtering in all vector searches."
-
-        else:
-            root_cause = "Code pattern violates established defensive programming and security guidelines."
-            explanation = finding.description
-            suggested_code = f"# Remediation:\n# {finding.remediation_guidance or 'Apply secure design pattern.'}"
-            safety = "Follow OWASP Top 10 and secure coding standards."
-
-        return suggested_code, explanation, root_cause, safety
+    @classmethod
+    def _craft_patch_and_explanation(cls, finding: Finding, orig_code: str) -> Tuple[str, str, str, str]:
+        """Legacy compatibility wrapper returning language-aware guidance without fake cross-language code."""
+        lang, fw = detect_language_and_framework(finding.file_path or "", orig_code)
+        sug, exp, root, safety, _, manual = cls._craft_language_aware_rule_patch(
+            finding, orig_code, {"language": lang, "framework": fw}, orig_code
+        )
+        return sug or "", exp, root, safety if sug else f"{safety} ({manual})"
