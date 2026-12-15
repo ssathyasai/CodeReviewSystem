@@ -100,6 +100,8 @@ class LanguageDetector:
             dirs[:] = [d for d in dirs if d not in IGNORED_DIRS and not d.startswith(".")]
 
             for file in files:
+                if file in {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Cargo.lock"} or file.endswith((".min.js", ".min.css")):
+                    continue
                 file_path = Path(root) / file
                 
                 # Check manifest
@@ -117,11 +119,12 @@ class LanguageDetector:
                     unsupported_files += 1
                     continue
 
-                # Count lines
+                # Count lines (skip oversized generated files > 2MB)
                 line_count = 0
                 try:
-                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                        line_count = sum(1 for line in f if line.strip())
+                    if file_path.stat().st_size <= 2 * 1024 * 1024:
+                        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                            line_count = sum(1 for line in f if line.strip())
                 except Exception:
                     line_count = 0
 

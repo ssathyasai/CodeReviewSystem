@@ -1,4 +1,5 @@
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
@@ -6,6 +7,7 @@ import re
 import subprocess
 import sys
 import uuid
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -398,49 +400,121 @@ VULNERABLE_PACKAGES_DB = [
 ]
 
 
+IGNORED_SCAN_DIRS = {
+    ".git", ".svn", ".hg", "node_modules", "vendor", "venv", ".venv", "env",
+    "__pycache__", "dist", "build", "target", ".next", ".nuxt", "coverage",
+    ".pytest_cache", ".idea", ".vscode",
+}
+
+IGNORED_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".bmp",
+    ".pdf", ".zip", ".tar", ".gz", ".rar", ".7z",
+    ".woff", ".woff2", ".ttf", ".eot", ".otf",
+    ".mp3", ".mp4", ".wav", ".avi", ".mov",
+    ".exe", ".dll", ".so", ".dylib", ".pyc", ".pyo", ".class", ".jar",
+    ".db", ".sqlite", ".sqlite3", ".lock",
+}
+
+IGNORED_FILENAMES = {
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Cargo.lock",
+}
+
+MAX_SCAN_FILE_BYTES = 512 * 1024  # 512 KB per text file for regex/AST passes
+MAX_REGEX_LINE_LEN = 2000
+
+_COMPILED_SECRET_PATTERNS = [
+    {**pat, "_compiled": re.compile(pat["regex"])}
+    for pat in SECRET_PATTERNS
+]
+
+_RULES_BY_EXT: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+for _rule in MULTI_LANG_RULES:
+    _compiled_rule = {**_rule, "_compiled": re.compile(_rule["regex"])}
+    for _ext in _rule["extensions"]:
+        _RULES_BY_EXT[_ext].append(_compiled_rule)
+
+
 class SastEngine:
+    @staticmethod
+    def _iter_scannable_files(workspace_path: Path):
+        """Yields (file_path, rel_path, ext) skipping ignored dirs, binaries, lockfiles, and oversized files."""
+        for root, dirs, files in os.walk(workspace_path):
+            dirs[:] = [d for d in dirs if d not in IGNORED_SCAN_DIRS and not d.startswith(".")]
+            for file in files:
+                if file in IGNORED_FILENAMES or file.endswith(".min.js") or file.endswith(".min.css"):
+                    continue
+                file_path = Path(root) / file
+                ext = file_path.suffix.lower()
+                if ext in IGNORED_EXTENSIONS:
+                    continue
+                try:
+                    if file_path.stat().st_size > MAX_SCAN_FILE_BYTES:
+                        continue
+                except OSError:
+                    continue
+                yield file_path, str(file_path.relative_to(workspace_path)), ext
+
     @classmethod
     def run_sast(cls, workspace_path: Path, scan_id: str) -> List[Finding]:
         """
-        Runs comprehensive static analysis across all files:
-        1. Bandit (Python AST)
-        2. Gitleaks secret scanning
-        3. Multi-language AST / pattern scanning
-        4. Dependency vulnerability scanning
-        5. Normalization & Deduplication
+        Runs static analysis in a single file-read pass alongside Bandit:
+        1. Collect scannable files once
+        2. Run Bandit concurrently (only if Python files exist)
+        3. Run Secret scanning, Multi-language AST/pattern rules, and Code Quality in a single pass
+        4. Run Dependency vulnerability scanning
+        5. Deduplicate
         """
         findings: List[Finding] = []
+        scannable_files = list(cls._iter_scannable_files(workspace_path))
+        has_python = any(ext == ".py" for _, _, ext in scannable_files)
 
-        # 1. Run Python Bandit
-        bandit_findings = cls._run_bandit(workspace_path, scan_id)
-        findings.extend(bandit_findings)
+        bandit_future = None
+        executor = ThreadPoolExecutor(max_workers=1) if has_python else None
+        if executor is not None:
+            bandit_future = executor.submit(cls._run_bandit, workspace_path, scan_id)
 
-        # 2. Run Gitleaks Secret Scanner
-        secret_findings = cls._run_secret_scanner(workspace_path, scan_id)
-        findings.extend(secret_findings)
+        try:
+            code_chunks: Dict[str, Tuple[str, int, str]] = {}
+            dup_count = 0
 
-        # 3. Run Multi-language AST/Pattern Analysis
-        pattern_findings = cls._run_pattern_rules(workspace_path, scan_id)
-        findings.extend(pattern_findings)
+            for file_path, rel_path, ext in scannable_files:
+                try:
+                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                        content = f.read()
+                except Exception:
+                    continue
 
-        # 4. Run Dependency Analysis
-        dep_findings = cls._run_dependency_scanner(workspace_path, scan_id)
-        findings.extend(dep_findings)
+                raw_lines = content.splitlines()
+                findings.extend(cls._scan_lines_for_secrets(raw_lines, rel_path, scan_id))
 
-        # 5. Run Code Quality, AST Linting & Complexity Analysis
-        quality_findings = cls._run_code_quality_and_lint(workspace_path, scan_id)
-        findings.extend(quality_findings)
+                applicable_rules = _RULES_BY_EXT.get(ext)
+                if applicable_rules:
+                    findings.extend(cls._scan_lines_for_patterns(raw_lines, rel_path, scan_id, applicable_rules))
 
-        # Deduplicate findings
-        deduped = cls._deduplicate(findings)
-        return deduped
+                qual_findings, dup_count = cls._analyze_file_quality(
+                    file_path, rel_path, ext, content, raw_lines, scan_id, code_chunks, dup_count
+                )
+                findings.extend(qual_findings)
+
+            findings.extend(cls._run_dependency_scanner(workspace_path, scan_id))
+
+            if bandit_future is not None:
+                findings.extend(bandit_future.result())
+        finally:
+            if executor is not None:
+                executor.shutdown(wait=True)
+
+        return cls._deduplicate(findings)
 
     @classmethod
     def _run_bandit(cls, workspace_path: Path, scan_id: str) -> List[Finding]:
         findings = []
         try:
-            cmd = [sys.executable, "-m", "bandit", "-r", str(workspace_path), "-f", "json", "-q"]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            excludes = ",".join(
+                f"*{os.sep}{d}{os.sep}*" for d in ["node_modules", "venv", ".venv", "__pycache__", "dist", "build", ".git"]
+            )
+            cmd = [sys.executable, "-m", "bandit", "-r", str(workspace_path), "-x", excludes, "-f", "json", "-q"]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
             if res.stdout:
                 data = json.loads(res.stdout)
                 for item in data.get("results", []):
@@ -477,91 +551,100 @@ class SastEngine:
         return findings
 
     @classmethod
+    def _scan_lines_for_secrets(cls, raw_lines: List[str], rel_path: str, scan_id: str) -> List[Finding]:
+        findings: List[Finding] = []
+        for line_idx, line in enumerate(raw_lines, start=1):
+            if not line or len(line) > MAX_REGEX_LINE_LEN:
+                continue
+            for pat in _COMPILED_SECRET_PATTERNS:
+                match = pat["_compiled"].search(line)
+                if match:
+                    snippet = line.strip()
+                    matched_text = match.group(0)
+                    masked_snippet = snippet.replace(
+                        matched_text,
+                        matched_text[:4] + "*" * (len(matched_text) - 8) + matched_text[-4:]
+                        if len(matched_text) > 8
+                        else "***REDACTED***",
+                    )
+                    findings.append(Finding(
+                        id=f"find-{uuid.uuid4().hex[:8]}",
+                        scan_id=scan_id,
+                        title=pat["title"],
+                        description=pat["description"],
+                        severity=pat["severity"],
+                        category=pat["category"],
+                        scanner=ScannerTypeEnum.GITLEAKS,
+                        rule_id=pat["id"],
+                        file_path=rel_path,
+                        line_number=line_idx,
+                        code_snippet=masked_snippet,
+                        cwe_ids=pat["cwe"],
+                        remediation_guidance=pat["remediation"],
+                        confidence="HIGH"
+                    ))
+        return findings
+
+    @classmethod
     def _run_secret_scanner(cls, workspace_path: Path, scan_id: str) -> List[Finding]:
         findings = []
-        for root, dirs, files in os.walk(workspace_path):
-            dirs[:] = [d for d in dirs if d not in [".git", "node_modules", "venv", ".venv", "__pycache__", "dist"]]
-            for file in files:
-                file_path = Path(root) / file
-                rel_path = str(file_path.relative_to(workspace_path))
-                
-                try:
-                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                        lines = f.readlines()
-                except Exception:
-                    continue
+        for file_path, rel_path, _ in cls._iter_scannable_files(workspace_path):
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    raw_lines = f.read().splitlines()
+            except Exception:
+                continue
+            findings.extend(cls._scan_lines_for_secrets(raw_lines, rel_path, scan_id))
+        return findings
 
-                for line_idx, line in enumerate(lines, start=1):
-                    for pat in SECRET_PATTERNS:
-                        match = re.search(pat["regex"], line)
-                        if match:
-                            snippet = line.strip()
-                            # Mask matched secret in snippet
-                            matched_text = match.group(0)
-                            masked_snippet = snippet.replace(matched_text, matched_text[:4] + "*" * (len(matched_text) - 8) + matched_text[-4:] if len(matched_text) > 8 else "***REDACTED***")
-                            
-                            findings.append(Finding(
-                                id=f"find-{uuid.uuid4().hex[:8]}",
-                                scan_id=scan_id,
-                                title=pat["title"],
-                                description=pat["description"],
-                                severity=pat["severity"],
-                                category=pat["category"],
-                                scanner=ScannerTypeEnum.GITLEAKS,
-                                rule_id=pat["id"],
-                                file_path=rel_path,
-                                line_number=line_idx,
-                                code_snippet=masked_snippet,
-                                cwe_ids=pat["cwe"],
-                                remediation_guidance=pat["remediation"],
-                                confidence="HIGH"
-                            ))
+    @classmethod
+    def _scan_lines_for_patterns(
+        cls,
+        raw_lines: List[str],
+        rel_path: str,
+        scan_id: str,
+        applicable_rules: List[Dict[str, Any]],
+    ) -> List[Finding]:
+        findings: List[Finding] = []
+        for line_idx, line in enumerate(raw_lines, start=1):
+            if not line or len(line) > MAX_REGEX_LINE_LEN:
+                continue
+            for rule in applicable_rules:
+                if rule["_compiled"].search(line):
+                    start_ctx = max(0, line_idx - 2)
+                    end_ctx = min(len(raw_lines), line_idx + 1)
+                    snippet = "\n".join(raw_lines[start_ctx:end_ctx]).strip()
+                    findings.append(Finding(
+                        id=f"find-{uuid.uuid4().hex[:8]}",
+                        scan_id=scan_id,
+                        title=rule["title"],
+                        description=rule["description"],
+                        severity=rule["severity"],
+                        category=rule["category"],
+                        scanner=ScannerTypeEnum.SEMGREP,
+                        rule_id=rule["id"],
+                        file_path=rel_path,
+                        line_number=line_idx,
+                        code_snippet=snippet,
+                        cwe_ids=rule["cwe"],
+                        remediation_guidance=rule["remediation"],
+                        confidence="HIGH"
+                    ))
         return findings
 
     @classmethod
     def _run_pattern_rules(cls, workspace_path: Path, scan_id: str) -> List[Finding]:
         findings = []
-        for root, dirs, files in os.walk(workspace_path):
-            dirs[:] = [d for d in dirs if d not in [".git", "node_modules", "venv", ".venv", "__pycache__", "dist", "build"]]
-            for file in files:
-                file_path = Path(root) / file
-                ext = file_path.suffix.lower()
-                rel_path = str(file_path.relative_to(workspace_path))
-
-                applicable_rules = [r for r in MULTI_LANG_RULES if ext in r["extensions"]]
-                if not applicable_rules:
-                    continue
-
-                try:
-                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                        lines = f.readlines()
-                except Exception:
-                    continue
-
-                for line_idx, line in enumerate(lines, start=1):
-                    for rule in applicable_rules:
-                        if re.search(rule["regex"], line):
-                            # Extract 3-line context
-                            start_ctx = max(0, line_idx - 2)
-                            end_ctx = min(len(lines), line_idx + 1)
-                            snippet = "".join(lines[start_ctx:end_ctx]).strip()
-
-                            findings.append(Finding(
-                                id=f"find-{uuid.uuid4().hex[:8]}",
-                                scan_id=scan_id,
-                                title=rule["title"],
-                                description=rule["description"],
-                                severity=rule["severity"],
-                                category=rule["category"],
-                                scanner=ScannerTypeEnum.SEMGREP,
-                                rule_id=rule["id"],
-                                file_path=rel_path,
-                                line_number=line_idx,
-                                code_snippet=snippet,
-                                cwe_ids=rule["cwe"],
-                                remediation_guidance=rule["remediation"],
-                                confidence="HIGH"
-                            ))
+        for file_path, rel_path, ext in cls._iter_scannable_files(workspace_path):
+            applicable_rules = _RULES_BY_EXT.get(ext)
+            if not applicable_rules:
+                continue
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    raw_lines = f.read().splitlines()
+            except Exception:
+                continue
+            findings.extend(cls._scan_lines_for_patterns(raw_lines, rel_path, scan_id, applicable_rules))
         return findings
 
     @classmethod
@@ -633,36 +716,40 @@ class SastEngine:
 
     @classmethod
     def _run_code_quality_and_lint(cls, workspace_path: Path, scan_id: str) -> List[Finding]:
-        """
-        Executes AST-level code quality, linting, complexity and maintainability analysis:
-        1. Syntax Error validation (Python ast.parse, JSON parse)
-        2. McCabe Cyclomatic Complexity per function (>10 flagged)
-        3. Duplicate Code / Copy-Paste block detection (6+ line blocks)
-        4. Unused imports & Unused local variables
-        5. Logical errors (tautological conditions, mutating list while iterating, mutable defaults)
-        6. Runtime errors (zero division, bare except, unclosed resource leaks)
-        7. Inefficient patterns (string concatenation in loops)
-        8. Coding standard violations (excessive function length, excessive parameters)
-        """
+        """Executes AST-level code quality, linting, complexity and maintainability analysis."""
         findings: List[Finding] = []
         code_chunks: Dict[str, Tuple[str, int, str]] = {}
         dup_count = 0
 
-        for root, dirs, files in os.walk(workspace_path):
-            dirs[:] = [d for d in dirs if d not in [".git", "node_modules", "venv", ".venv", "__pycache__", "dist", ".pytest_cache"]]
-            for file in files:
-                file_path = Path(root) / file
-                rel_path = str(file_path.relative_to(workspace_path))
-                ext = file_path.suffix.lower()
+        for file_path, rel_path, ext in cls._iter_scannable_files(workspace_path):
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    content = f.read()
+                    raw_lines = content.splitlines()
+            except Exception:
+                continue
 
-                # Read raw content
-                try:
-                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                        content = f.read()
-                        raw_lines = content.splitlines()
-                except Exception:
-                    continue
+            file_findings, dup_count = cls._analyze_file_quality(
+                file_path, rel_path, ext, content, raw_lines, scan_id, code_chunks, dup_count
+            )
+            findings.extend(file_findings)
 
+        return findings
+
+    @classmethod
+    def _analyze_file_quality(
+        cls,
+        file_path: Path,
+        rel_path: str,
+        ext: str,
+        content: str,
+        raw_lines: List[str],
+        scan_id: str,
+        code_chunks: Dict[str, Tuple[str, int, str]],
+        dup_count: int,
+    ) -> Tuple[List[Finding], int]:
+        findings: List[Finding] = []
+        if True:
                 # -------------------------------------------------------------
                 # A. Duplicate Code Detection (Rolling 6-line window across code files)
                 # -------------------------------------------------------------
@@ -725,7 +812,7 @@ class SastEngine:
                             remediation_guidance="Correct invalid JSON characters, trailing commas, or quotation marks.",
                             confidence="HIGH"
                         ))
-                    continue
+                    return findings, dup_count
 
                 # -------------------------------------------------------------
                 # C. Python AST Deep Code Quality, Errors & Complexity Checks
@@ -751,7 +838,7 @@ class SastEngine:
                             remediation_guidance="Resolve indentation error, missing colon, or invalid Python syntax.",
                             confidence="HIGH"
                         ))
-                        continue
+                        return findings, dup_count
 
                     # Collect imported names vs loaded names for Unused Imports
                     imported_names = {}
@@ -1019,7 +1106,7 @@ class SastEngine:
                                         ))
                                         break
 
-        return findings
+        return findings, dup_count
 
     @classmethod
     def _deduplicate(cls, findings: List[Finding]) -> List[Finding]:

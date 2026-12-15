@@ -75,56 +75,56 @@ class ScanOrchestrator:
                 return
 
             # -------------------------------------------------------------
-            # STAGE 1: Multi-Language & Manifest Detection
+            # STAGES 1–3: Run Language Detection, SAST, Secrets, Dependencies & Governance concurrently
             # -------------------------------------------------------------
-            languages, lang_meta = await asyncio.to_thread(LanguageDetector.analyze_workspace, workspace_path)
-            cls._log(scan_id, f"Language detection complete. Primary: {lang_meta.get('primary_language', 'N/A')}, Files: {lang_meta.get('total_analyzed_files', 0)}, SLOC: {lang_meta.get('total_lines_of_code', 0)}")
-
+            stage_start = time.time()
             cls._update_scan(scan_id, {
-                "languages": [l.dict() for l in languages],
-                "progress_percentage": 15,
-                "current_stage": "Executing SAST, Secret, and Dependency Analysis...",
+                "progress_percentage": 20,
+                "current_stage": "Analyzing codebase (Languages, SAST, Secrets, Dependencies, LLM Governance)...",
+                "module_sast.status": ModuleStatusEnum.RUNNING.value,
+                "module_sast.message": "Running Static Code Analyzers...",
+                "module_secrets.status": ModuleStatusEnum.RUNNING.value,
+                "module_secrets.message": "Scanning for credentials and secrets...",
+                "module_dependencies.status": ModuleStatusEnum.RUNNING.value,
+                "module_dependencies.message": "Auditing dependency manifests...",
+                "module_governance.status": ModuleStatusEnum.RUNNING.value,
+                "module_governance.message": "Inspecting AI integrations and prompt security...",
             })
 
-            all_findings: List[Finding] = []
-
-            # -------------------------------------------------------------
-            # STAGE 2: SAST, Secret Scanning & Dependency Audits
-            # -------------------------------------------------------------
-            sast_start = time.time()
-            cls._update_module_status(scan_id, "module_sast", ModuleStatusEnum.RUNNING, "Running Static Code Analyzers...")
-            cls._update_module_status(scan_id, "module_secrets", ModuleStatusEnum.RUNNING, "Scanning for credentials and secrets...")
-            cls._update_module_status(scan_id, "module_dependencies", ModuleStatusEnum.RUNNING, "Auditing dependency manifests...")
-
-            sast_findings = await asyncio.to_thread(SastEngine.run_sast, workspace_path, scan_id)
-            all_findings.extend(sast_findings)
-
-            sast_elapsed = round(time.time() - sast_start, 2)
-            cls._update_module_status(scan_id, "module_sast", ModuleStatusEnum.COMPLETED, f"Found {len([f for f in sast_findings if f.scanner != 'Gitleaks Secret Scanner'])} issues", sast_elapsed)
-            cls._update_module_status(scan_id, "module_secrets", ModuleStatusEnum.COMPLETED, f"Found {len([f for f in sast_findings if f.scanner == 'Gitleaks Secret Scanner'])} secrets", sast_elapsed)
-            cls._update_module_status(scan_id, "module_dependencies", ModuleStatusEnum.COMPLETED, f"Audited dependencies", sast_elapsed)
-
-            cls._log(scan_id, f"SAST complete. Found {len(sast_findings)} total static findings in {sast_elapsed}s.")
-            cls._update_scan(scan_id, {"progress_percentage": 45, "current_stage": "Running LLM Governance inspections..."})
-
-            if scan_id in cls._cancelled_scans:
-                return
-
-            # -------------------------------------------------------------
-            # STAGE 3: LLM Governance Source Code Inspection
-            # -------------------------------------------------------------
-            gov_start = time.time()
-            cls._update_module_status(scan_id, "module_governance", ModuleStatusEnum.RUNNING, "Inspecting AI integrations and prompt security...")
-            gov_risks, gov_findings = await asyncio.to_thread(
-                GovernanceEngine.inspect_source_code_ai_risks, workspace_path, scan_id
+            (languages, lang_meta), sast_findings, (gov_risks, gov_findings) = await asyncio.gather(
+                asyncio.to_thread(LanguageDetector.analyze_workspace, workspace_path),
+                asyncio.to_thread(SastEngine.run_sast, workspace_path, scan_id),
+                asyncio.to_thread(GovernanceEngine.inspect_source_code_ai_risks, workspace_path, scan_id),
             )
+
+            all_findings: List[Finding] = []
+            all_findings.extend(sast_findings)
             all_findings.extend(gov_findings)
 
-            gov_elapsed = round(time.time() - gov_start, 2)
-            cls._update_module_status(scan_id, "module_governance", ModuleStatusEnum.COMPLETED, f"Found {len(gov_risks)} AI risks", gov_elapsed)
-            cls._log(scan_id, f"LLM Governance inspection complete in {gov_elapsed}s.")
-
-            cls._update_scan(scan_id, {"progress_percentage": 65, "current_stage": "Generating AI Code Reviews and patches..."})
+            static_elapsed = round(time.time() - stage_start, 2)
+            cls._update_scan(scan_id, {
+                "languages": [l.model_dump() for l in languages],
+                "progress_percentage": 65,
+                "current_stage": "Generating AI Code Reviews and patches...",
+                "module_sast.status": ModuleStatusEnum.COMPLETED.value,
+                "module_sast.message": f"Found {len([f for f in sast_findings if f.scanner != 'Gitleaks Secret Scanner'])} issues",
+                "module_sast.elapsed_seconds": static_elapsed,
+                "module_secrets.status": ModuleStatusEnum.COMPLETED.value,
+                "module_secrets.message": f"Found {len([f for f in sast_findings if f.scanner == 'Gitleaks Secret Scanner'])} secrets",
+                "module_secrets.elapsed_seconds": static_elapsed,
+                "module_dependencies.status": ModuleStatusEnum.COMPLETED.value,
+                "module_dependencies.message": "Audited dependencies",
+                "module_dependencies.elapsed_seconds": static_elapsed,
+                "module_governance.status": ModuleStatusEnum.COMPLETED.value,
+                "module_governance.message": f"Found {len(gov_risks)} AI risks",
+                "module_governance.elapsed_seconds": static_elapsed,
+                "module_ai_review.status": ModuleStatusEnum.RUNNING.value,
+                "module_ai_review.message": "Generating code explanations & suggested patches...",
+            })
+            cls._log(
+                scan_id,
+                f"Static analysis complete in {static_elapsed}s. Files: {lang_meta.get('total_analyzed_files', 0)}, Findings: {len(all_findings)}.",
+            )
 
             if scan_id in cls._cancelled_scans:
                 return
@@ -133,7 +133,6 @@ class ScanOrchestrator:
             # STAGE 4: AI Code Review & Remediation Suggestions
             # -------------------------------------------------------------
             ai_start = time.time()
-            cls._update_module_status(scan_id, "module_ai_review", ModuleStatusEnum.RUNNING, "Generating code explanations & suggested patches...")
             ai_review = await AiReviewEngine.generate_code_reviews(
                 workspace_path, all_findings, scan_id, user_settings=user_settings
             )

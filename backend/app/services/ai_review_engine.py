@@ -1,3 +1,4 @@
+import asyncio
 import difflib
 import json
 import logging
@@ -46,33 +47,40 @@ class AiReviewEngine:
                 if len(priority_findings) >= 15:
                     break
 
-        for finding in priority_findings:
+        file_cache: Dict[str, List[str]] = {}
+        sem = asyncio.Semaphore(5)
+
+        async def _build_review(finding: Finding) -> Optional[AiReviewItem]:
             if not finding.file_path:
-                continue
+                return None
 
-            file_full = workspace_path / finding.file_path
-            orig_lines = []
+            orig_lines = file_cache.get(finding.file_path)
+            if orig_lines is None:
+                file_full = workspace_path / finding.file_path
+                orig_lines = []
+                if file_full.exists() and file_full.is_file():
+                    try:
+                        with open(file_full, "r", encoding="utf-8", errors="ignore") as f:
+                            orig_lines = f.readlines()
+                    except Exception:
+                        orig_lines = []
+                file_cache[finding.file_path] = orig_lines
+
             snippet_ctx = ""
-            
-            if file_full.exists() and file_full.is_file():
-                try:
-                    with open(file_full, "r", encoding="utf-8", errors="ignore") as f:
-                        orig_lines = f.readlines()
-                    line_no = finding.line_number or 1
-                    start_l = max(0, line_no - 3)
-                    end_l = min(len(orig_lines), line_no + 3)
-                    snippet_ctx = "".join(orig_lines[start_l:end_l])
-                except Exception:
-                    pass
+            if orig_lines:
+                line_no = finding.line_number or 1
+                start_l = max(0, line_no - 3)
+                end_l = min(len(orig_lines), line_no + 3)
+                snippet_ctx = "".join(orig_lines[start_l:end_l])
 
-            # Pre-sanitize code before passing to model
             safe_snippet = GovernanceEngine.sanitize_code_for_ai(snippet_ctx or finding.code_snippet or "")
+            async with sem:
+                return await cls._generate_single_review(
+                    finding, safe_snippet, orig_lines, scan_id, user_settings=user_settings
+                )
 
-            review_item = await cls._generate_single_review(
-                finding, safe_snippet, orig_lines, scan_id, user_settings=user_settings
-            )
-            if review_item:
-                recommendations.append(review_item)
+        review_results = await asyncio.gather(*(_build_review(f) for f in priority_findings))
+        recommendations = [r for r in review_results if r is not None]
 
         # Compute summary
         strengths = [
@@ -172,7 +180,7 @@ Do not include markdown fences outside the JSON.
 """
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=5.0) as client:
                 if provider == "groq" and groq_key:
                     resp = await client.post(
                         "https://api.groq.com/openai/v1/chat/completions",

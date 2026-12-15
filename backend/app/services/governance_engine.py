@@ -199,6 +199,17 @@ SOURCE_AI_PATTERNS = [
 ]
 
 
+IGNORED_GOV_DIRS = {
+    ".git", ".svn", ".hg", "node_modules", "vendor", "venv", ".venv", "env",
+    "__pycache__", "dist", "build", "target", ".next", ".nuxt", "coverage",
+    ".pytest_cache", ".idea", ".vscode",
+}
+_COMPILED_SOURCE_AI_PATTERNS = [
+    {**pat, "_compiled": re.compile(pat["regex"])}
+    for pat in SOURCE_AI_PATTERNS
+]
+
+
 class GovernanceEngine:
     @classmethod
     def evaluate_text(
@@ -330,23 +341,32 @@ class GovernanceEngine:
         findings: List[Finding] = []
 
         for root, dirs, files in os.walk(workspace_path):
-            dirs[:] = [d for d in dirs if d not in [".git", "node_modules", "venv", ".venv", "__pycache__", "dist"]]
+            dirs[:] = [d for d in dirs if d not in IGNORED_GOV_DIRS and not d.startswith(".")]
             for file in files:
+                if file.endswith(".min.js") or file.endswith(".min.css"):
+                    continue
                 file_path = Path(root) / file
                 ext = file_path.suffix.lower()
                 if ext not in [".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".go"]:
+                    continue
+                try:
+                    if file_path.stat().st_size > 512 * 1024:
+                        continue
+                except OSError:
                     continue
 
                 rel_path = str(file_path.relative_to(workspace_path))
                 try:
                     with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                        lines = f.readlines()
+                        lines = f.read().splitlines()
                 except Exception:
                     continue
 
                 for line_idx, line in enumerate(lines, start=1):
-                    for pat in SOURCE_AI_PATTERNS:
-                        if re.search(pat["regex"], line):
+                    if not line or len(line) > 2000:
+                        continue
+                    for pat in _COMPILED_SOURCE_AI_PATTERNS:
+                        if pat["_compiled"].search(line):
                             snippet = line.strip()
                             risk_item = SourceCodeAiRisk(
                                 file_path=rel_path,

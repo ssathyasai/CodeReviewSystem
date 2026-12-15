@@ -170,7 +170,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
 
     const interval = setInterval(() => {
       loadScanData(currentScanId);
-    }, 2000);
+    }, 1000);
 
     return () => clearInterval(interval);
   }, [currentScanId, phase, loadScanData]);
