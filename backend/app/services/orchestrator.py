@@ -77,7 +77,7 @@ class ScanOrchestrator:
             # -------------------------------------------------------------
             # STAGE 1: Multi-Language & Manifest Detection
             # -------------------------------------------------------------
-            languages, lang_meta = LanguageDetector.analyze_workspace(workspace_path)
+            languages, lang_meta = await asyncio.to_thread(LanguageDetector.analyze_workspace, workspace_path)
             cls._log(scan_id, f"Language detection complete. Primary: {lang_meta.get('primary_language', 'N/A')}, Files: {lang_meta.get('total_analyzed_files', 0)}, SLOC: {lang_meta.get('total_lines_of_code', 0)}")
 
             cls._update_scan(scan_id, {
@@ -96,7 +96,7 @@ class ScanOrchestrator:
             cls._update_module_status(scan_id, "module_secrets", ModuleStatusEnum.RUNNING, "Scanning for credentials and secrets...")
             cls._update_module_status(scan_id, "module_dependencies", ModuleStatusEnum.RUNNING, "Auditing dependency manifests...")
 
-            sast_findings = SastEngine.run_sast(workspace_path, scan_id)
+            sast_findings = await asyncio.to_thread(SastEngine.run_sast, workspace_path, scan_id)
             all_findings.extend(sast_findings)
 
             sast_elapsed = round(time.time() - sast_start, 2)
@@ -115,7 +115,9 @@ class ScanOrchestrator:
             # -------------------------------------------------------------
             gov_start = time.time()
             cls._update_module_status(scan_id, "module_governance", ModuleStatusEnum.RUNNING, "Inspecting AI integrations and prompt security...")
-            gov_risks, gov_findings = GovernanceEngine.inspect_source_code_ai_risks(workspace_path, scan_id)
+            gov_risks, gov_findings = await asyncio.to_thread(
+                GovernanceEngine.inspect_source_code_ai_risks, workspace_path, scan_id
+            )
             all_findings.extend(gov_findings)
 
             gov_elapsed = round(time.time() - gov_start, 2)
@@ -210,7 +212,14 @@ class ScanOrchestrator:
             # STAGE 7: Generate Unified Reports (JSON & PDF)
             # -------------------------------------------------------------
             current_scan_obj = Scan(**{**scan_doc, "summary": summary, "languages": languages, "status": ScanStatusEnum.COMPLETED.value})
-            ReportGenerator.generate_pdf_report(current_scan_obj, all_findings, dast_result, ai_review, gov_risks)
+            await asyncio.to_thread(
+                ReportGenerator.generate_pdf_report,
+                current_scan_obj,
+                all_findings,
+                dast_result,
+                ai_review,
+                gov_risks,
+            )
 
             # Finalize Scan Record
             total_duration = round(time.time() - start_time, 2)

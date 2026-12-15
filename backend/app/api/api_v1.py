@@ -306,12 +306,13 @@ async def scan_github_repository(
 
     async def _async_clone_and_start():
         try:
-            clone_info = GitHubService.clone_repository(
+            clone_info = await asyncio.to_thread(
+                GitHubService.clone_repository,
                 repo_url=request.repo_url,
                 target_dir=workspace_path,
                 branch=request.branch,
                 commit=request.commit,
-                auth_token=request.auth_token
+                auth_token=request.auth_token,
             )
             db.scans.update_one({"id": scan_id}, {"$set": {"commit_hash": clone_info.get("commit_sha")}})
             await ScanOrchestrator.run_analysis_pipeline(scan_id, workspace_path)

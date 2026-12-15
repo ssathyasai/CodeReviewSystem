@@ -34,12 +34,12 @@ import { PipelineRunningAnimation } from '../components/PipelineRunningAnimation
 
 interface Props {
   activeScanId?: string | null;
-  onScanChange?: (scanId: string) => void;
+  onScanChange?: (scanId: string | null) => void;
 }
 
 export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => {
   // Navigation / Phase: 'input' | 'running' | 'results'
-  const [phase, setPhase] = useState<'input' | 'running' | 'results'>(activeScanId ? 'results' : 'input');
+  const [phase, setPhase] = useState<'input' | 'running' | 'results'>(activeScanId ? 'running' : 'input');
 
   // Input Type: ZIP vs GITHUB
   const [inputType, setInputType] = useState<'ZIP' | 'GITHUB'>('ZIP');
@@ -78,10 +78,25 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
   // Sync with prop
   useEffect(() => {
     if (activeScanId && activeScanId !== currentScanId) {
+      setScan(null);
+      setFindings([]);
+      setAiReviews(null);
+      setDirectoryInfo(null);
+      setErrorMsg('');
+      setRemediationSuccessMsg('');
+      setPipelineProgress(10);
+      setCurrentStage('Loading scan results...');
       setCurrentScanId(activeScanId);
-      setPhase('results');
+      setPhase('running');
+    } else if (!activeScanId && currentScanId) {
+      setCurrentScanId(null);
+      setScan(null);
+      setFindings([]);
+      setAiReviews(null);
+      setDirectoryInfo(null);
+      setPhase('input');
     }
-  }, [activeScanId]);
+  }, [activeScanId, currentScanId]);
 
   // Load Scan Data
   const loadScanData = useCallback(async (scanId: string) => {
@@ -111,27 +126,40 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
         } finally {
           setLoadingResults(false);
         }
-      } else if (scanData.status === 'FAILED') {
-        setPhase('results');
-        setErrorMsg(scanData.error_message || 'Scan failed.');
+      } else if (scanData.status === 'FAILED' || scanData.status === 'CANCELLED') {
+        setErrorMsg(scanData.error_message || scanData.current_stage || 'Scan did not complete.');
+        setCurrentScanId(null);
+        setScan(null);
+        if (onScanChange) onScanChange(null);
+        setPhase('input');
       } else {
         setPhase('running');
       }
     } catch (err: any) {
       console.error('Failed to load scan:', err);
+      const status = err?.response?.status;
+      if (status === 404 || status === 403 || status === 401) {
+        setErrorMsg(err?.response?.data?.detail || 'Scan not found or inaccessible.');
+        setCurrentScanId(null);
+        setScan(null);
+        if (onScanChange) onScanChange(null);
+        setPhase('input');
+      }
     }
-  }, []);
+  }, [onScanChange]);
+
+  // Initial fetch when scan ID changes
+  useEffect(() => {
+    if (!currentScanId) return;
+    loadScanData(currentScanId);
+  }, [currentScanId, loadScanData]);
 
   // Polling while running
   useEffect(() => {
-    if (!currentScanId) return;
-
-    loadScanData(currentScanId);
+    if (!currentScanId || phase !== 'running') return;
 
     const interval = setInterval(() => {
-      if (phase === 'running') {
-        loadScanData(currentScanId);
-      }
+      loadScanData(currentScanId);
     }, 2000);
 
     return () => clearInterval(interval);
@@ -219,7 +247,6 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
       if (createdScanId) {
         setCurrentScanId(createdScanId);
         if (onScanChange) onScanChange(createdScanId);
-        loadScanData(createdScanId);
       }
     } catch (err: any) {
       console.error('Pipeline start error:', err);
@@ -266,8 +293,10 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
     setRepoUrl('');
     setFindings([]);
     setAiReviews(null);
+    setDirectoryInfo(null);
+    setRemediationSuccessMsg('');
     setErrorMsg('');
-    if (onScanChange) onScanChange('');
+    if (onScanChange) onScanChange(null);
   };
 
   // Map AI review to finding
@@ -358,7 +387,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
   // =========================================================================
   // VIEW MODE 1: RUNNING PIPELINE PROGRESS
   // =========================================================================
-  if (phase === 'running') {
+  if (phase === 'running' || (phase === 'results' && !scan)) {
     return (
       <div className="p-6 md:p-8">
         <PipelineRunningAnimation

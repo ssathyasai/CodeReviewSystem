@@ -227,3 +227,60 @@ def test_per_user_data_isolation(tmp_path):
     finally:
         _cleanup_user_data(user_a["id"])
         _cleanup_user_data(user_b["id"])
+
+
+def test_zip_upload_pipeline_returns_results():
+    import io
+    import shutil
+    import zipfile
+    from backend.app.config import settings
+
+    email = f"zip-{uuid.uuid4().hex[:6]}@example.com"
+    tc, headers, user = _create_authenticated_client("Zip User", email)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "app.py",
+            "import os\nAWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'\ndef q(uid):\n    cursor.execute(f'SELECT * FROM users WHERE id = {uid}')\n",
+        )
+    buf.seek(0)
+
+    scan_id = None
+    try:
+        upload_resp = tc.post(
+            "/api/scans/upload",
+            headers=headers,
+            files={"file": ("sample.zip", buf, "application/zip")},
+            data={"project_name": "SampleZip", "enable_sast": "true", "enable_secrets": "true", "enable_ai_review": "true"},
+        )
+        assert upload_resp.status_code == 200
+        scan_id = upload_resp.json()["scan_id"]
+
+        scan_resp = tc.get(f"/api/scans/{scan_id}", headers=headers)
+        assert scan_resp.status_code == 200
+        assert scan_resp.json()["status"] == "COMPLETED"
+
+        findings_resp = tc.get(f"/api/scans/{scan_id}/findings", headers=headers)
+        assert findings_resp.status_code == 200
+        assert findings_resp.json()["total"] >= 1
+
+        reviews_resp = tc.get(f"/api/scans/{scan_id}/reviews", headers=headers)
+        assert reviews_resp.status_code == 200
+        assert reviews_resp.json()["scan_id"] == scan_id
+
+        dir_resp = tc.get(f"/api/scans/{scan_id}/directory", headers=headers)
+        assert dir_resp.status_code == 200
+        assert dir_resp.json()["total_files"] >= 1
+    finally:
+        _cleanup_user_data(user["id"])
+        if scan_id:
+            ws = settings.WORKSPACES_DIR / scan_id
+            if ws.exists():
+                shutil.rmtree(ws, ignore_errors=True)
+            up = settings.UPLOADS_DIR / f"{scan_id}_sample.zip"
+            if up.exists():
+                up.unlink()
+            pdf = settings.REPORTS_DIR / f"security_report_{scan_id}.pdf"
+            if pdf.exists():
+                pdf.unlink()

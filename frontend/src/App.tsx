@@ -85,9 +85,9 @@ function App() {
       case 'new-scan':
         return (
           <NewScanView
-            key={`${currentUser.id}-${activeScanId || 'none'}`}
+            key={currentUser.id}
             activeScanId={activeScanId}
-            onScanChange={(scanId) => setActiveScanId(scanId)}
+            onScanChange={(scanId) => setActiveScanId(scanId || null)}
           />
         );
       case 'reports':
