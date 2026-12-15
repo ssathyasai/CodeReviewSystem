@@ -304,13 +304,20 @@ class Database:
 
                 _safe_create(self.db.scans, [("id", pymongo.ASCENDING)], unique=True, sparse=True)
                 _safe_create(self.db.scans, [("scan_id", pymongo.ASCENDING)], sparse=True)
+                _safe_create(self.db.scans, [("owner_id", pymongo.ASCENDING), ("created_at", pymongo.DESCENDING)])
                 _safe_create(self.db.scans, [("created_at", pymongo.DESCENDING)])
                 _safe_create(self.db.findings, [("scan_id", pymongo.ASCENDING), ("severity", pymongo.ASCENDING)])
+                _safe_create(self.db.findings, [("owner_id", pymongo.ASCENDING)])
                 _safe_create(self.db.findings, [("rule_id", pymongo.ASCENDING)])
                 _safe_create(self.db.governance_policies, [("policy_id", pymongo.ASCENDING)], unique=True)
+                _safe_create(self.db.governance_events, [("owner_id", pymongo.ASCENDING), ("timestamp", pymongo.DESCENDING)])
                 _safe_create(self.db.governance_events, [("timestamp", pymongo.DESCENDING)])
                 _safe_create(self.db.ai_reviews, [("scan_id", pymongo.ASCENDING)])
+                _safe_create(self.db.ai_reviews, [("owner_id", pymongo.ASCENDING)])
                 _safe_create(self.db.audit_logs, [("timestamp", pymongo.DESCENDING)])
+                _safe_create(self.db.users, [("id", pymongo.ASCENDING)], unique=True)
+                _safe_create(self.db.users, [("email", pymongo.ASCENDING)], unique=True)
+                _safe_create(self.db.user_settings, [("user_id", pymongo.ASCENDING)], unique=True)
                 logger.info("MongoDB indexes verified.")
             except Exception as e:
                 logger.warning(f"Index verification warning: {e}")
@@ -362,6 +369,10 @@ class Database:
     @property
     def users(self):
         return self.get_collection("users")
+
+    @property
+    def user_settings(self):
+        return self.get_collection("user_settings")
 
 
 db = Database()

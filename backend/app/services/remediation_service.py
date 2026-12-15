@@ -41,19 +41,6 @@ class RemediationService:
         if not workspace_path.exists():
             workspace_path.mkdir(parents=True, exist_ok=True)
 
-        # If workspace is empty (e.g. demo scan), populate basic project files for remediation
-        if not any(workspace_path.iterdir()):
-            pay_f = workspace_path / "services" / "payment_service.py"
-            pay_f.parent.mkdir(parents=True, exist_ok=True)
-            pay_f.write_text("def get_transactions(account_id):\n    cursor.execute(f\"SELECT * FROM transactions WHERE account_id = '{account_id}' AND status = 'ACTIVE'\")\n", encoding="utf-8")
-
-            aws_f = workspace_path / "config" / "aws_client.py"
-            aws_f.parent.mkdir(parents=True, exist_ok=True)
-            aws_f.write_text("import os\nAWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'\n", encoding="utf-8")
-
-            req_f = workspace_path / "requirements.txt"
-            req_f.write_text("pyyaml==5.3.1\nrequests==2.25.1\n", encoding="utf-8")
-
         files_modified = set()
         fixes_applied_count = 0
 

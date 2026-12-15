@@ -1,20 +1,22 @@
-import React, { useState } from 'react';
-import {
-  Sparkles,
-  CheckCircle2,
-  PlayCircle,
-} from 'lucide-react';
-import { ApiService } from '../services/api';
+import React from 'react';
+import { LogOut, PlayCircle } from 'lucide-react';
+import type { UserAccount } from '../types';
 
 interface Props {
   currentView: string;
   onNavigate: (view: string) => void;
-  onRefresh?: () => void;
+  user: UserAccount;
+  onLogout: () => void;
 }
 
-export const TopNav: React.FC<Props> = ({ currentView, onNavigate, onRefresh }) => {
-  const [seeding, setSeeding] = useState(false);
-  const [seedSuccess, setSeedSuccess] = useState(false);
+const getInitials = (name: string): string => {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
+
+export const TopNav: React.FC<Props> = ({ currentView, onNavigate, user, onLogout }) => {
 
   const getPageTitle = (view: string) => {
     const titles: Record<string, { title: string; subtitle: string }> = {
@@ -26,20 +28,6 @@ export const TopNav: React.FC<Props> = ({ currentView, onNavigate, onRefresh }) 
   };
 
   const currentInfo = getPageTitle(currentView);
-
-  const handleSeedDemo = async () => {
-    setSeeding(true);
-    try {
-      await ApiService.seedDemoData();
-      setSeedSuccess(true);
-      if (onRefresh) onRefresh();
-      setTimeout(() => setSeedSuccess(false), 3000);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setSeeding(false);
-    }
-  };
 
   return (
     <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between sticky top-0 z-10">
@@ -54,27 +42,6 @@ export const TopNav: React.FC<Props> = ({ currentView, onNavigate, onRefresh }) 
 
       {/* Action Controls */}
       <div className="flex items-center gap-3">
-        {/* Load Demo Data Button */}
-        <button
-          type="button"
-          onClick={handleSeedDemo}
-          disabled={seeding}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-semibold transition-colors shadow-2xs cursor-pointer"
-          title="Seed realistic sample scans and findings for quick testing"
-        >
-          {seedSuccess ? (
-            <>
-              <CheckCircle2 className="w-3.5 h-3.5 text-purple-600" />
-              <span>Demo Loaded</span>
-            </>
-          ) : (
-            <>
-              <Sparkles className="w-3.5 h-3.5 text-purple-600" />
-              <span>{seeding ? 'Loading Demo...' : 'Seed Demo Data'}</span>
-            </>
-          )}
-        </button>
-
         {/* New Scan Button */}
         {currentView !== 'new-scan' && (
           <button
@@ -88,10 +55,26 @@ export const TopNav: React.FC<Props> = ({ currentView, onNavigate, onRefresh }) 
         )}
 
         <div className="h-6 w-px bg-slate-200 mx-1" />
-        <div className="flex items-center gap-2 pl-1">
-          <div className="w-8 h-8 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center font-bold text-xs text-blue-700">
-            QA
+        <div className="flex items-center gap-2.5 pl-1">
+          <div
+            className="w-8 h-8 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center font-bold text-xs text-blue-700"
+            title={user.email}
+          >
+            {getInitials(user.full_name)}
           </div>
+          <div className="hidden sm:block text-left leading-tight">
+            <p className="text-xs font-bold text-slate-800 max-w-[140px] truncate">{user.full_name}</p>
+            <p className="text-[11px] text-slate-400 max-w-[140px] truncate">{user.email}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-red-600 hover:bg-red-50 border border-slate-200 hover:border-red-200 rounded-xl transition-colors cursor-pointer"
+            title="Sign out"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Sign Out</span>
+          </button>
         </div>
       </div>
     </header>

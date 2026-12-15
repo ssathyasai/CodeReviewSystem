@@ -70,6 +70,7 @@ class ScanSummary(BaseModel):
 class Scan(BaseModel):
     id: str = Field(..., description="Unique scan ID (e.g. scan-abc123)")
     scan_id: Optional[str] = None
+    owner_id: Optional[str] = None
     project_name: str
     input_type: InputTypeEnum
     

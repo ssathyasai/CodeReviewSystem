@@ -51,6 +51,7 @@ class ScannerTypeEnum(str, Enum):
 class Finding(BaseModel):
     id: str = Field(..., description="Unique finding ID")
     scan_id: str = Field(..., description="Associated Scan ID")
+    owner_id: Optional[str] = Field(None, description="Owning user ID")
     title: str = Field(..., description="Concise vulnerability title")
     description: str = Field(..., description="Technical explanation of the flaw")
     severity: SeverityEnum = Field(..., description="Severity level")

@@ -45,14 +45,23 @@ export const ReportsView: React.FC<Props> = ({ activeScanId, onSelectScan }) => 
     s.id.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
-  const handleDownloadPdf = (scanId: string) => {
+  const handleDownloadPdf = async (scanId: string, projectName?: string) => {
     setDownloadingId(scanId);
-    window.open(ApiService.getReportPdfUrl(scanId), '_blank');
-    setTimeout(() => setDownloadingId(null), 2000);
+    try {
+      await ApiService.downloadReportPdf(scanId, projectName);
+    } catch (err) {
+      console.error('Failed to download PDF report:', err);
+    } finally {
+      setDownloadingId(null);
+    }
   };
 
-  const handleDownloadJson = (scanId: string) => {
-    window.open(ApiService.getReportJsonUrl(scanId), '_blank');
+  const handleDownloadJson = async (scanId: string, projectName?: string) => {
+    try {
+      await ApiService.downloadReportJson(scanId, projectName);
+    } catch (err) {
+      console.error('Failed to export JSON report:', err);
+    }
   };
 
   return (
@@ -195,17 +204,17 @@ export const ReportsView: React.FC<Props> = ({ activeScanId, onSelectScan }) => 
                     )}
 
                     <button
-                      onClick={() => handleDownloadPdf(scan.id)}
+                      onClick={() => handleDownloadPdf(scan.id, scan.project_name)}
                       disabled={downloadingId === scan.id}
                       className="px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs shadow-blue-200 transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50"
                       title="Download formatted executive PDF report"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>{downloadingId === scan.id ? 'Opening PDF...' : 'Download PDF'}</span>
+                      <span>{downloadingId === scan.id ? 'Downloading PDF...' : 'Download PDF'}</span>
                     </button>
 
                     <button
-                      onClick={() => handleDownloadJson(scan.id)}
+                      onClick={() => handleDownloadJson(scan.id, scan.project_name)}
                       className="px-4 py-2 text-xs font-bold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
                       title="Export raw JSON schema for SIEM or CI/CD pipelines"
                     >

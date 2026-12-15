@@ -1,5 +1,6 @@
 import axios from 'axios';
 import type {
+  AuthResponse,
   DashboardMetrics,
   Finding,
   FindingStatus,
@@ -8,16 +9,107 @@ import type {
   Scan,
   AiReviewSummary,
   ScanDirectoryInfo,
+  UserAccount,
 } from '../types';
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const AUTH_TOKEN_STORAGE_KEY = 'codereview_auth_token';
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export const getAuthToken = (): string | null => {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+};
+
+export const setAuthToken = (token: string | null) => {
+  try {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+};
 
 const api = axios.create({
   baseURL: API_BASE_URL ? `${API_BASE_URL}/api` : '/api',
   timeout: 300000, // 5 minutes to prevent premature aborts on repository scans and remediations
+  withCredentials: true,
 });
 
+api.interceptors.request.use((config) => {
+  const token = getAuthToken();
+  if (token) {
+    config.headers = config.headers || {};
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const reqUrl: string = error?.config?.url || '';
+    const isAuthEndpoint = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register');
+    if (status === 401 && !isAuthEndpoint) {
+      setAuthToken(null);
+      if (unauthorizedHandler) {
+        unauthorizedHandler();
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
+const triggerBlobDownload = (blob: Blob, filename: string) => {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
 export const ApiService = {
+  setUnauthorizedHandler(handler: (() => void) | null) {
+    unauthorizedHandler = handler;
+  },
+
+  // Authentication
+  async register(fullName: string, email: string, password: string): Promise<AuthResponse> {
+    const res = await api.post('/auth/register', { full_name: fullName, email, password });
+    setAuthToken(res.data.access_token);
+    return res.data;
+  },
+
+  async login(email: string, password: string): Promise<AuthResponse> {
+    const res = await api.post('/auth/login', { email, password });
+    setAuthToken(res.data.access_token);
+    return res.data;
+  },
+
+  async logout(): Promise<void> {
+    try {
+      await api.post('/auth/logout');
+    } finally {
+      setAuthToken(null);
+    }
+  },
+
+  async getMe(): Promise<UserAccount> {
+    const res = await api.get('/auth/me');
+    return res.data;
+  },
+
   // System Health & Metrics
   async getHealth() {
     const res = await api.get('/health');
@@ -162,20 +254,36 @@ export const ApiService = {
     return res.data;
   },
 
+  async downloadReportPdf(scanId: string, projectName?: string) {
+    const res = await api.get(`/scans/${scanId}/report`, {
+      params: { format: 'pdf' },
+      responseType: 'blob',
+    });
+    const safeName = (projectName || scanId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    triggerBlobDownload(res.data, `Security_Report_${safeName}.pdf`);
+  },
+
+  async downloadReportJson(scanId: string, projectName?: string) {
+    const res = await api.get(`/scans/${scanId}/report`, {
+      params: { format: 'json' },
+      responseType: 'blob',
+    });
+    const safeName = (projectName || scanId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    triggerBlobDownload(res.data, `Security_Report_${safeName}.json`);
+  },
+
   // Production Remediation
   async remediateScan(scanId: string): Promise<{ success: boolean; fixes_applied_count: number; files_modified: string[]; quality_grade: string; risk_score: number; download_url: string }> {
     const res = await api.post(`/scans/${scanId}/remediate`);
     return res.data;
   },
 
-  getFixedZipUrl(scanId: string) {
-    return `${API_BASE_URL}/api/scans/${scanId}/download-fixed`;
-  },
-
-  // Demo seed
-  async seedDemoData() {
-    const res = await api.post('/demo/seed');
-    return res.data;
+  async downloadFixedZip(scanId: string, projectName?: string) {
+    const res = await api.get(`/scans/${scanId}/download-fixed`, {
+      responseType: 'blob',
+    });
+    const safeName = (projectName || 'codebase').replace(/[^a-zA-Z0-9_-]/g, '_');
+    triggerBlobDownload(res.data, `${safeName}_production_ready.zip`);
   },
 
   // System Settings

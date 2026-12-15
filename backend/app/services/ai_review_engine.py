@@ -27,7 +27,8 @@ class AiReviewEngine:
         cls,
         workspace_path: Path,
         findings: List[Finding],
-        scan_id: str
+        scan_id: str,
+        user_settings: Optional[Dict[str, Any]] = None,
     ) -> AiReviewSummary:
         """
         Generates structured AI code reviews, root-cause explanations, and concrete code patches.
@@ -67,7 +68,9 @@ class AiReviewEngine:
             # Pre-sanitize code before passing to model
             safe_snippet = GovernanceEngine.sanitize_code_for_ai(snippet_ctx or finding.code_snippet or "")
 
-            review_item = await cls._generate_single_review(finding, safe_snippet, orig_lines, scan_id)
+            review_item = await cls._generate_single_review(
+                finding, safe_snippet, orig_lines, scan_id, user_settings=user_settings
+            )
             if review_item:
                 recommendations.append(review_item)
 
@@ -93,13 +96,17 @@ class AiReviewEngine:
             grade = "A-"
 
         # Determine readable model display
-        p = (settings.AI_PROVIDER or "local").lower()
+        cfg = user_settings or {}
+        p = (cfg.get("ai_provider") or settings.AI_PROVIDER or "local").lower()
+        groq_model = cfg.get("groq_model") or settings.GROQ_MODEL
+        ollama_model = cfg.get("ollama_model") or settings.OLLAMA_MODEL
+        openai_model = cfg.get("openai_model") or settings.OPENAI_MODEL
         if p == "groq":
-            model_display = f"Groq Cloud ({settings.GROQ_MODEL})"
+            model_display = f"Groq Cloud ({groq_model})"
         elif p == "ollama":
-            model_display = f"Ollama Local ({settings.OLLAMA_MODEL})"
+            model_display = f"Ollama Local ({ollama_model})"
         elif p == "openai":
-            model_display = f"OpenAI ({settings.OPENAI_MODEL})"
+            model_display = f"OpenAI ({openai_model})"
         elif p == "gemini":
             model_display = "Google Gemini"
         else:
@@ -123,15 +130,23 @@ class AiReviewEngine:
         cls,
         finding: Finding,
         orig_code: str,
-        code_context: str
+        code_context: str,
+        user_settings: Optional[Dict[str, Any]] = None,
     ) -> Optional[Tuple[str, str, str, str]]:
         """
         Queries configured AI provider (Groq, Ollama Qwen 2.5, OpenAI) to generate
         remediation patches and explanations. Gracefully falls back on timeout or error.
         """
-        provider = (settings.AI_PROVIDER or "local").lower()
+        cfg = user_settings or {}
+        provider = (cfg.get("ai_provider") or settings.AI_PROVIDER or "local").lower()
         if provider == "local":
             return None
+        groq_key = cfg.get("groq_api_key") or settings.GROQ_API_KEY
+        groq_model = cfg.get("groq_model") or settings.GROQ_MODEL
+        ollama_url = cfg.get("ollama_url") or settings.OLLAMA_URL
+        ollama_model = cfg.get("ollama_model") or settings.OLLAMA_MODEL
+        openai_key = cfg.get("openai_api_key") or settings.OPENAI_API_KEY
+        openai_model = cfg.get("openai_model") or settings.OPENAI_MODEL
 
         prompt = f"""You are an elite application security engineer and code reviewer.
 Analyze this security finding and provide a robust remediation fix.
@@ -158,15 +173,15 @@ Do not include markdown fences outside the JSON.
 
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                if provider == "groq" and settings.GROQ_API_KEY:
+                if provider == "groq" and groq_key:
                     resp = await client.post(
                         "https://api.groq.com/openai/v1/chat/completions",
                         headers={
-                            "Authorization": f"Bearer {settings.GROQ_API_KEY}",
+                            "Authorization": f"Bearer {groq_key}",
                             "Content-Type": "application/json",
                         },
                         json={
-                            "model": settings.GROQ_MODEL,
+                            "model": groq_model,
                             "messages": [
                                 {"role": "system", "content": "You are a code security assistant that outputs strictly JSON."},
                                 {"role": "user", "content": prompt}
@@ -188,9 +203,9 @@ Do not include markdown fences outside the JSON.
 
                 elif provider == "ollama":
                     resp = await client.post(
-                        f"{settings.OLLAMA_URL.rstrip('/')}/api/chat",
+                        f"{ollama_url.rstrip('/')}/api/chat",
                         json={
-                            "model": settings.OLLAMA_MODEL,
+                            "model": ollama_model,
                             "messages": [
                                 {"role": "system", "content": "You are a code security assistant that outputs strictly JSON."},
                                 {"role": "user", "content": prompt}
@@ -206,19 +221,19 @@ Do not include markdown fences outside the JSON.
                         return (
                             parsed.get("suggested_code", orig_code),
                             parsed.get("explanation", finding.description),
-                            parsed.get("root_cause", f"Insecure pattern identified by Ollama ({settings.OLLAMA_MODEL})."),
+                            parsed.get("root_cause", f"Insecure pattern identified by Ollama ({ollama_model})."),
                             parsed.get("safety_notes", "Verify patch with automated regression and integration tests.")
                         )
 
-                elif provider == "openai" and settings.OPENAI_API_KEY:
+                elif provider == "openai" and openai_key:
                     resp = await client.post(
                         "https://api.openai.com/v1/chat/completions",
                         headers={
-                            "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
+                            "Authorization": f"Bearer {openai_key}",
                             "Content-Type": "application/json",
                         },
                         json={
-                            "model": settings.OPENAI_MODEL,
+                            "model": openai_model,
                             "messages": [
                                 {"role": "system", "content": "You are a code security assistant that outputs strictly JSON."},
                                 {"role": "user", "content": prompt}
@@ -248,14 +263,17 @@ Do not include markdown fences outside the JSON.
         finding: Finding,
         code_context: str,
         file_lines: List[str],
-        scan_id: str
+        scan_id: str,
+        user_settings: Optional[Dict[str, Any]] = None,
     ) -> Optional[AiReviewItem]:
         """Generates tailored patch and explanation based on rule category and finding details."""
         line_num = finding.line_number or 1
         orig_code = finding.code_snippet or (file_lines[line_num - 1].strip() if file_lines and line_num <= len(file_lines) else "")
         
         # Try configured LLM (Groq / Ollama Qwen 2.5 / OpenAI), fallback to high-accuracy deterministic rules
-        llm_result = await cls._call_llm_for_review(finding, orig_code, code_context)
+        llm_result = await cls._call_llm_for_review(
+            finding, orig_code, code_context, user_settings=user_settings
+        )
         if llm_result:
             suggested_code, explanation, root_cause, safety_notes = llm_result
         else:

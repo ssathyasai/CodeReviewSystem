@@ -201,7 +201,12 @@ SOURCE_AI_PATTERNS = [
 
 class GovernanceEngine:
     @classmethod
-    def evaluate_text(cls, req: GovernanceEvaluationRequest, scan_id: Optional[str] = None) -> GovernanceEvaluationResult:
+    def evaluate_text(
+        cls,
+        req: GovernanceEvaluationRequest,
+        scan_id: Optional[str] = None,
+        owner_id: Optional[str] = None,
+    ) -> GovernanceEvaluationResult:
         """
         Performs real-time LLM Governance evaluation:
         1. Checks for prompt injection & system instruction overrides
@@ -286,6 +291,7 @@ class GovernanceEngine:
         audit_event = GovernanceAuditEvent(
             id=f"gov-evt-{uuid.uuid4().hex[:8]}",
             scan_id=scan_id,
+            owner_id=owner_id,
             event_type="RUNTIME_EVAL",
             decision=decision,
             risk_categories=list({v.category.value for v in violations} | ({RiskCategoryEnum.PII_SENSITIVE_DATA.value} if has_secrets else set())),

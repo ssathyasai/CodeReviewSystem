@@ -56,6 +56,8 @@ class ScanOrchestrator:
             logger.error(f"Scan {scan_id} not found in database.")
             return
 
+        owner_id = scan_doc.get("owner_id")
+        user_settings = db.user_settings.find_one({"user_id": owner_id}) if owner_id else None
         start_time = time.time()
         logger.info(f"Starting analysis pipeline for scan {scan_id} at {workspace_path}")
 
@@ -130,7 +132,10 @@ class ScanOrchestrator:
             # -------------------------------------------------------------
             ai_start = time.time()
             cls._update_module_status(scan_id, "module_ai_review", ModuleStatusEnum.RUNNING, "Generating code explanations & suggested patches...")
-            ai_review = await AiReviewEngine.generate_code_reviews(workspace_path, all_findings, scan_id)
+            ai_review = await AiReviewEngine.generate_code_reviews(
+                workspace_path, all_findings, scan_id, user_settings=user_settings
+            )
+            ai_review.owner_id = owner_id
             
             # Save AI review to DB
             db.ai_reviews.insert_one(ai_review.dict())
@@ -172,6 +177,8 @@ class ScanOrchestrator:
             # STAGE 6: Persist Findings and Calculate Metrics
             # -------------------------------------------------------------
             if all_findings:
+                for f in all_findings:
+                    f.owner_id = owner_id
                 finding_dicts = [f.dict() for f in all_findings]
                 db.findings.insert_many(finding_dicts)
 

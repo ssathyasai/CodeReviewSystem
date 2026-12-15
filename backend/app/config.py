@@ -1,4 +1,5 @@
 import os
+import secrets
 from pathlib import Path
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
@@ -21,6 +22,24 @@ def get_env_str(key: str, default: str = "") -> str:
     if not val:
         return default
     return val.strip().strip('"').strip("'").replace("\r", "").replace("\n", "").strip()
+
+
+def _load_or_create_auth_secret() -> str:
+    """Loads AUTH_SECRET_KEY from env or persists a stable local secret under data/."""
+    env_secret = get_env_str("AUTH_SECRET_KEY", "")
+    if env_secret:
+        return env_secret
+    secret_file = DATA_DIR / ".auth_secret"
+    if secret_file.is_file():
+        existing = secret_file.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+    generated = secrets.token_urlsafe(48)
+    try:
+        secret_file.write_text(generated, encoding="utf-8")
+    except Exception:
+        pass
+    return generated
 
 
 class Settings(BaseModel):
@@ -69,6 +88,10 @@ class Settings(BaseModel):
     DAST_ALLOW_LOCAL_TARGETS: bool = os.getenv("DAST_ALLOW_LOCAL_TARGETS", "true").lower() == "true"
     ZAP_API_URL: str = os.getenv("ZAP_API_URL", "http://localhost:8080")
     ZAP_API_KEY: str = os.getenv("ZAP_API_KEY", "")
+
+    # Authentication
+    AUTH_SECRET_KEY: str = _load_or_create_auth_secret()
+    AUTH_TOKEN_EXPIRE_HOURS: int = int(os.getenv("AUTH_TOKEN_EXPIRE_HOURS", "168"))
 
     # Storage paths
     DATA_DIR: Path = DATA_DIR

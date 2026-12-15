@@ -87,6 +87,7 @@ class SourceCodeAiRisk(BaseModel):
 class GovernanceAuditEvent(BaseModel):
     id: str
     scan_id: Optional[str] = None
+    owner_id: Optional[str] = None
     event_type: str  # "RUNTIME_EVAL", "SOURCE_INSPECTION", "POLICY_UPDATE"
     decision: PolicyDecisionEnum
     risk_categories: List[str] = Field(default_factory=list)

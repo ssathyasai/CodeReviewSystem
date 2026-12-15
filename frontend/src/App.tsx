@@ -1,17 +1,59 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import './index.css';
 import { Sidebar } from './components/Sidebar';
 import { TopNav } from './components/TopNav';
+import { AuthView } from './views/AuthView';
 import { NewScanView } from './views/NewScanView';
 import { ReportsView } from './views/ReportsView';
 import { SettingsView } from './views/SettingsView';
+import { ApiService, getAuthToken, setAuthToken } from './services/api';
+import type { UserAccount } from './types';
 
 type ViewId = 'new-scan' | 'reports' | 'settings';
 
 function App() {
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [currentView, setCurrentView] = useState<ViewId>('new-scan');
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    ApiService.setUnauthorizedHandler(() => {
+      setCurrentUser(null);
+      setActiveScanId(null);
+      setCurrentView('new-scan');
+    });
+
+    const token = getAuthToken();
+    if (!token) {
+      setAuthChecking(false);
+      return () => ApiService.setUnauthorizedHandler(null);
+    }
+
+    ApiService.getMe()
+      .then((user) => setCurrentUser(user))
+      .catch(() => {
+        setAuthToken(null);
+        setCurrentUser(null);
+      })
+      .finally(() => setAuthChecking(false));
+
+    return () => ApiService.setUnauthorizedHandler(null);
+  }, []);
+
+  const handleAuthenticated = (user: UserAccount) => {
+    setCurrentUser(user);
+    setActiveScanId(null);
+    setCurrentView('new-scan');
+  };
+
+  const handleLogout = async () => {
+    await ApiService.logout();
+    setCurrentUser(null);
+    setActiveScanId(null);
+    setCurrentView('new-scan');
+  };
 
   const handleNavigate = (view: string, scanId?: string) => {
     setCurrentView(view as ViewId);
@@ -23,12 +65,27 @@ function App() {
     setCurrentView('new-scan');
   };
 
+  if (authChecking) {
+    return (
+      <div className="h-screen bg-[#F8FAFC] flex items-center justify-center">
+        <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-600">
+          <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+          <span>Verifying session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return <AuthView onAuthenticated={handleAuthenticated} />;
+  }
+
   const renderContent = () => {
     switch (currentView) {
       case 'new-scan':
         return (
           <NewScanView
-            key={`${activeScanId || 'none'}-${refreshKey}`}
+            key={`${currentUser.id}-${activeScanId || 'none'}`}
             activeScanId={activeScanId}
             onScanChange={(scanId) => setActiveScanId(scanId)}
           />
@@ -36,13 +93,13 @@ function App() {
       case 'reports':
         return (
           <ReportsView
-            key={`reports-${refreshKey}`}
+            key={`${currentUser.id}-reports`}
             activeScanId={activeScanId}
             onSelectScan={handleSelectScanFromReports}
           />
         );
       case 'settings':
-        return <SettingsView key={`settings-${refreshKey}`} />;
+        return <SettingsView key={`${currentUser.id}-settings`} />;
       default:
         return (
           <NewScanView
@@ -67,7 +124,8 @@ function App() {
         <TopNav
           currentView={currentView}
           onNavigate={handleNavigate}
-          onRefresh={() => setRefreshKey((k) => k + 1)}
+          user={currentUser}
+          onLogout={handleLogout}
         />
 
         {/* Scrollable Page Content */}

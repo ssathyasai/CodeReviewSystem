@@ -45,6 +45,7 @@ class AiReviewItem(BaseModel):
 
 class AiReviewSummary(BaseModel):
     scan_id: str
+    owner_id: Optional[str] = None
     total_recommendations: int = 0
     approved_count: int = 0
     rejected_count: int = 0

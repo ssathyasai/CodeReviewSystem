@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel
 
-from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
 
 from backend.app.config import settings
@@ -29,7 +29,20 @@ from backend.app.models.scan import (
     ScanStatusEnum,
     ScanSummary,
 )
+from backend.app.models.user import (
+    AuthTokenResponse,
+    UserLoginRequest,
+    UserPublic,
+    UserRegisterRequest,
+)
 from backend.app.services.archive_service import ArchiveSecurityError, ArchiveService
+from backend.app.services.auth_service import (
+    AUTH_COOKIE_NAME,
+    authenticate_user,
+    create_access_token,
+    get_current_user,
+    register_user,
+)
 from backend.app.services.dast_engine import DastEngine
 from backend.app.services.github_service import GitHubSecurityError, GitHubService
 from backend.app.services.governance_engine import GovernanceEngine
@@ -38,6 +51,58 @@ from backend.app.services.remediation_service import RemediationService
 from backend.app.services.report_generator import ReportGenerator
 
 router = APIRouter()
+
+
+def _get_owned_scan_or_404(scan_id: str, user_id: str) -> Dict[str, Any]:
+    """Fetches a scan only if it belongs to the authenticated user."""
+    scan = db.scans.find_one({"id": scan_id, "owner_id": user_id})
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan not found.")
+    return scan
+
+
+def _set_auth_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=max(1, settings.AUTH_TOKEN_EXPIRE_HOURS) * 3600,
+    )
+
+
+# -----------------------------------------------------------------------------
+# 0. User Accounts & Authentication
+# -----------------------------------------------------------------------------
+@router.post("/auth/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED, tags=["Auth"])
+async def register_account(payload: UserRegisterRequest, response: Response):
+    """Creates a new user account and issues an authenticated session token."""
+    user = register_user(payload.full_name, payload.email, payload.password)
+    token = create_access_token(user["id"], user["email"])
+    _set_auth_cookie(response, token)
+    return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@router.post("/auth/login", response_model=AuthTokenResponse, tags=["Auth"])
+async def login_account(payload: UserLoginRequest, response: Response):
+    """Authenticates an existing user and issues a session token."""
+    user = authenticate_user(payload.email, payload.password)
+    token = create_access_token(user["id"], user["email"])
+    _set_auth_cookie(response, token)
+    return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@router.post("/auth/logout", tags=["Auth"])
+async def logout_account(response: Response):
+    """Clears the authentication cookie for the current session."""
+    response.delete_cookie(key=AUTH_COOKIE_NAME, samesite="lax")
+    return {"status": "SUCCESS", "message": "Signed out."}
+
+
+@router.get("/auth/me", response_model=UserPublic, tags=["Auth"])
+async def get_authenticated_user(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Returns the currently authenticated user's profile."""
+    return current_user
 
 
 # -----------------------------------------------------------------------------
@@ -56,10 +121,11 @@ async def health_check():
 
 
 @router.get("/metrics", tags=["Dashboard"])
-async def get_dashboard_metrics():
-    """Returns aggregated security metrics across all scans for the dashboard."""
-    all_scans = list(db.scans.find().sort("created_at", -1))
-    all_findings = list(db.findings.find())
+async def get_dashboard_metrics(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Returns aggregated security metrics across the authenticated user's scans."""
+    user_id = current_user["id"]
+    all_scans = list(db.scans.find({"owner_id": user_id}).sort("created_at", -1))
+    all_findings = list(db.findings.find({"owner_id": user_id}))
 
     total_scans = len(all_scans)
     completed_scans = sum(1 for s in all_scans if s.get("status") == "COMPLETED")
@@ -133,7 +199,8 @@ async def upload_and_scan_zip(
     enable_dependencies: bool = Form(True),
     enable_dast: bool = Form(False),
     enable_governance: bool = Form(True),
-    enable_ai_review: bool = Form(True)
+    enable_ai_review: bool = Form(True),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """Accepts project ZIP archive, performs security validation, and triggers background scan pipeline."""
     if not file.filename.lower().endswith(".zip"):
@@ -172,6 +239,7 @@ async def upload_and_scan_zip(
 
     scan = Scan(
         id=scan_id,
+        owner_id=current_user["id"],
         project_name=proj_title,
         input_type=InputTypeEnum.ZIP,
         source_identifier=file.filename,
@@ -198,7 +266,8 @@ async def upload_and_scan_zip(
 @router.post("/scans/github", tags=["Scans"])
 async def scan_github_repository(
     request: GitHubScanRequest,
-    background_tasks: BackgroundTasks
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """Clones GitHub repository using shallow clone, validates URL safety, and starts scan pipeline."""
     valid, err_or_url = GitHubService.validate_repo_url(request.repo_url)
@@ -222,6 +291,7 @@ async def scan_github_repository(
 
     scan = Scan(
         id=scan_id,
+        owner_id=current_user["id"],
         project_name=repo_name,
         input_type=InputTypeEnum.GITHUB,
         source_identifier=request.repo_url,
@@ -273,10 +343,11 @@ async def scan_github_repository(
 async def list_scans(
     status: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=100),
-    skip: int = Query(0, ge=0)
+    skip: int = Query(0, ge=0),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Lists recent scans with status and findings summary."""
-    query = {}
+    """Lists recent scans owned by the authenticated user."""
+    query: Dict[str, Any] = {"owner_id": current_user["id"]}
     if status:
         query["status"] = status.upper()
 
@@ -286,33 +357,26 @@ async def list_scans(
 
 
 @router.get("/scans/{scan_id}", tags=["Scans"])
-async def get_scan_details(scan_id: str):
+async def get_scan_details(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves full status, progress percentage, stage, and module state of a scan."""
-    scan = db.scans.find_one({"id": scan_id})
-    if not scan:
-        raise HTTPException(status_code=404, detail="Scan not found.")
-    return scan
+    return _get_owned_scan_or_404(scan_id, current_user["id"])
 
 
 @router.post("/scans/{scan_id}/cancel", tags=["Scans"])
-async def cancel_scan(scan_id: str):
+async def cancel_scan(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Cancels a currently queued or running scan."""
-    scan = db.scans.find_one({"id": scan_id})
-    if not scan:
-        raise HTTPException(status_code=404, detail="Scan not found.")
+    _get_owned_scan_or_404(scan_id, current_user["id"])
     ScanOrchestrator.cancel_scan(scan_id)
     return {"status": "SUCCESS", "message": f"Scan {scan_id} cancellation requested."}
 
 
 @router.get("/scans/{scan_id}/directory", tags=["Scans"])
-async def get_scan_directory(scan_id: str):
+async def get_scan_directory(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     """
     Returns the workspace directory structure, file hierarchy, file metadata,
     and associated finding counts for the uploaded or cloned project.
     """
-    scan = db.scans.find_one({"id": scan_id})
-    if not scan:
-        raise HTTPException(status_code=404, detail="Scan not found.")
+    scan = _get_owned_scan_or_404(scan_id, current_user["id"])
 
     workspace_str = scan.get("workspace_path")
     workspace_path = Path(workspace_str) if workspace_str else None
@@ -403,7 +467,7 @@ async def get_scan_directory(scan_id: str):
                 except Exception:
                     pass
 
-    # 2. If workspace empty or demo data, populate from findings
+    # 2. If workspace empty, populate from findings
     if not files_list and file_findings_map:
         for fpath, fstats in file_findings_map.items():
             parts = fpath.split("/")
@@ -448,11 +512,13 @@ async def get_scan_directory(scan_id: str):
 
 
 @router.get("/scans/{scan_id}/files/content", tags=["Scans"])
-async def get_scan_file_content(scan_id: str, file_path: str = Query(...)):
+async def get_scan_file_content(
+    scan_id: str,
+    file_path: str = Query(...),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """Retrieves safe file content from the scan workspace for preview."""
-    scan = db.scans.find_one({"id": scan_id})
-    if not scan:
-        raise HTTPException(status_code=404, detail="Scan not found.")
+    scan = _get_owned_scan_or_404(scan_id, current_user["id"])
 
     workspace_str = scan.get("workspace_path")
     if not workspace_str:
@@ -490,9 +556,11 @@ async def get_scan_findings(
     category: Optional[str] = Query(None),
     scanner: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
-    search: Optional[str] = Query(None)
+    search: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """Returns normalized security findings for a scan with full filtering support."""
+    _get_owned_scan_or_404(scan_id, current_user["id"])
     query: Dict[str, Any] = {"scan_id": scan_id}
     
     if severity:
@@ -524,10 +592,11 @@ async def get_all_findings(
     severity: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
-    limit: int = Query(100, ge=1, le=500)
+    limit: int = Query(100, ge=1, le=500),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Global findings query across all scanned projects."""
-    query: Dict[str, Any] = {}
+    """Global findings query across the authenticated user's scanned projects."""
+    query: Dict[str, Any] = {"owner_id": current_user["id"]}
     if severity:
         query["severity"] = severity.upper()
     if status:
@@ -546,9 +615,11 @@ async def update_finding_status(
     scan_id: str,
     finding_id: str,
     new_status: FindingStatusEnum = Form(...),
-    notes: Optional[str] = Form(None)
+    notes: Optional[str] = Form(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """Updates status of a finding (e.g. FALSE_POSITIVE, CONFIRMED, RESOLVED)."""
+    _get_owned_scan_or_404(scan_id, current_user["id"])
     update_data: Dict[str, Any] = {
         "status": new_status.value,
         "is_false_positive": (new_status == FindingStatusEnum.FALSE_POSITIVE),
@@ -567,8 +638,9 @@ async def update_finding_status(
 # 4. AI Code Review & Remediation
 # -----------------------------------------------------------------------------
 @router.get("/scans/{scan_id}/reviews", tags=["AI Code Review"])
-async def get_ai_reviews(scan_id: str):
+async def get_ai_reviews(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves AI-generated code review recommendations and patch diffs."""
+    _get_owned_scan_or_404(scan_id, current_user["id"])
     review_doc = db.ai_reviews.find_one({"scan_id": scan_id})
     if not review_doc:
         raise HTTPException(status_code=404, detail="AI review not found for this scan.")
@@ -580,9 +652,11 @@ async def apply_review_action(
     scan_id: str,
     recommendation_id: str,
     action: ReviewActionEnum = Form(...),
-    comment: Optional[str] = Form(None)
+    comment: Optional[str] = Form(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """Allows developer to approve, reject, or mark verified for an AI suggested patch."""
+    _get_owned_scan_or_404(scan_id, current_user["id"])
     review_doc = db.ai_reviews.find_one({"scan_id": scan_id})
     if not review_doc:
         raise HTTPException(status_code=404, detail="AI review not found.")
@@ -622,7 +696,7 @@ async def apply_review_action(
 # 4.1 Automated Remediation & Production-Ready Code Export
 # -----------------------------------------------------------------------------
 @router.post("/scans/{scan_id}/remediate", tags=["Remediation"])
-async def remediate_scan_code(scan_id: str):
+async def remediate_scan_code(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     """
     Executes automated end-to-end remediations across the scanned codebase:
     - Patches SQL injections into parameterized queries
@@ -633,6 +707,7 @@ async def remediate_scan_code(scan_id: str):
     - Upgrades vulnerable dependencies
     - Packages 100% production-ready clean repository
     """
+    _get_owned_scan_or_404(scan_id, current_user["id"])
     res = RemediationService.apply_all_fixes(scan_id)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("message", "Remediation failed"))
@@ -640,11 +715,9 @@ async def remediate_scan_code(scan_id: str):
 
 
 @router.get("/scans/{scan_id}/download-fixed", tags=["Remediation"])
-async def download_production_ready_zip(scan_id: str):
+async def download_production_ready_zip(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Downloads the cleanly remediated, production-ready code archive."""
-    scan = db.scans.find_one({"id": scan_id})
-    if not scan:
-        raise HTTPException(status_code=404, detail="Scan not found.")
+    scan = _get_owned_scan_or_404(scan_id, current_user["id"])
 
     clean_zip = settings.REPORTS_DIR / f"{scan_id}_production_ready.zip"
     if not clean_zip.exists():
@@ -674,9 +747,11 @@ async def download_production_ready_zip(scan_id: str):
 async def trigger_dast_scan(
     scan_id: str,
     target_url: str = Form(...),
-    background_tasks: BackgroundTasks = None
+    background_tasks: BackgroundTasks = None,
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """Configures and runs an authorized DAST scan against target URL."""
+    _get_owned_scan_or_404(scan_id, current_user["id"])
     valid, msg = DastEngine.validate_target_safety(target_url)
     if not valid:
         raise HTTPException(status_code=400, detail=f"DAST Target Rejected: {msg}")
@@ -684,17 +759,17 @@ async def trigger_dast_scan(
     dast_res = await DastEngine.run_dast_scan(target_url, scan_id)
     dast_findings = DastEngine.convert_dast_alerts_to_findings(dast_res, scan_id)
     if dast_findings:
+        for f in dast_findings:
+            f.owner_id = current_user["id"]
         db.findings.insert_many([f.dict() for f in dast_findings])
 
     return dast_res.dict()
 
 
 @router.get("/scans/{scan_id}/dast", tags=["DAST"])
-async def get_scan_dast_results(scan_id: str):
+async def get_scan_dast_results(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves DAST analysis results, alerts, and endpoint security tree."""
-    scan = db.scans.find_one({"id": scan_id})
-    if not scan:
-        raise HTTPException(status_code=404, detail="Scan not found.")
+    scan = _get_owned_scan_or_404(scan_id, current_user["id"])
 
     target = scan.get("config", {}).get("dast_target_url")
     if not target:
@@ -714,14 +789,17 @@ async def get_scan_dast_results(scan_id: str):
 # 6. LLM Governance
 # -----------------------------------------------------------------------------
 @router.post("/governance/evaluate", response_model=GovernanceEvaluationResult, tags=["LLM Governance"])
-async def evaluate_governance(request: GovernanceEvaluationRequest):
+async def evaluate_governance(
+    request: GovernanceEvaluationRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """Real-time policy evaluation endpoint: checks prompt injection, entity redaction, and policy enforcement."""
-    result = GovernanceEngine.evaluate_text(request)
+    result = GovernanceEngine.evaluate_text(request, owner_id=current_user["id"])
     return result
 
 
 @router.get("/governance/policies", tags=["LLM Governance"])
-async def list_governance_policies():
+async def list_governance_policies(current_user: Dict[str, Any] = Depends(get_current_user)):
     """Returns configured LLM Governance guardrail policies."""
     policies = list(db.governance_policies.find())
     if not policies:
@@ -732,9 +810,12 @@ async def list_governance_policies():
 
 
 @router.get("/governance/events", tags=["LLM Governance"])
-async def list_governance_audit_events(limit: int = Query(50, ge=1, le=200)):
-    """Returns immutable governance audit logs and decision trail."""
-    events = list(db.governance_events.find().sort("timestamp", -1).limit(limit))
+async def list_governance_audit_events(
+    limit: int = Query(50, ge=1, le=200),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Returns immutable governance audit logs for the authenticated user."""
+    events = list(db.governance_events.find({"owner_id": current_user["id"]}).sort("timestamp", -1).limit(limit))
     return {"total": len(events), "events": events}
 
 
@@ -744,12 +825,11 @@ async def list_governance_audit_events(limit: int = Query(50, ge=1, le=200)):
 @router.get("/scans/{scan_id}/report", tags=["Reports"])
 async def get_scan_report(
     scan_id: str,
-    format: str = Query("json", pattern="^(json|pdf)$")
+    format: str = Query("json", pattern="^(json|pdf)$"),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """Generates and downloads Unified Security Report in JSON or PDF format."""
-    scan_doc = db.scans.find_one({"id": scan_id})
-    if not scan_doc:
-        raise HTTPException(status_code=404, detail="Scan not found.")
+    scan_doc = _get_owned_scan_or_404(scan_id, current_user["id"])
 
     findings = [Finding(**f) for f in db.findings.find({"scan_id": scan_id})]
     ai_rev_doc = db.ai_reviews.find_one({"scan_id": scan_id})
@@ -778,287 +858,6 @@ async def get_scan_report(
 
 
 # -----------------------------------------------------------------------------
-# 8. Demo Seed Data for Immediate Interactive Demonstration
-# -----------------------------------------------------------------------------
-@router.post("/demo/seed", tags=["System"])
-async def seed_demo_data():
-    """Seeds realistic sample projects, vulnerability findings, and scans for demonstration."""
-    from backend.app.models.finding import FindingCategoryEnum, ScannerTypeEnum, SeverityEnum
-    
-    demo_scan_id = "scan-demo-banking-api"
-    
-    # Check if already exists
-    if db.scans.find_one({"id": demo_scan_id}):
-        return {"status": "SUCCESS", "message": "Demo data already loaded.", "scan_id": demo_scan_id}
-
-    # Create demo scan
-    demo_scan = {
-        "id": demo_scan_id,
-        "scan_id": demo_scan_id,
-        "project_name": "FinTech-Payment-Gateway",
-        "input_type": "GITHUB",
-        "source_identifier": "https://github.com/fintech-corp/payment-gateway-service",
-        "branch_or_commit": "main",
-        "commit_hash": "a8f3b9c41d7e2f50a6b7c8d9e0f123456789abcd",
-        "workspace_path": str(settings.WORKSPACES_DIR / demo_scan_id),
-        "status": "COMPLETED",
-        "progress_percentage": 100,
-        "current_stage": "Analysis completed successfully.",
-        "config": {
-            "sast": True,
-            "secret_scanning": True,
-            "dependency_scanning": True,
-            "dast": True,
-            "llm_governance": True,
-            "ai_code_review": True,
-            "dast_target_url": "https://demo-banking.internal.app"
-        },
-        "module_sast": {"status": "COMPLETED", "message": "Analyzed 42 files across Python & TypeScript", "elapsed_seconds": 3.8},
-        "module_secrets": {"status": "COMPLETED", "message": "Found 2 hardcoded secrets", "elapsed_seconds": 1.2},
-        "module_dependencies": {"status": "COMPLETED", "message": "Found 3 vulnerable packages", "elapsed_seconds": 0.9},
-        "module_dast": {"status": "COMPLETED", "message": "Spidered 8 endpoints, 3 dynamic alerts", "elapsed_seconds": 4.1},
-        "module_governance": {"status": "COMPLETED", "message": "Found 2 prompt injection risks", "elapsed_seconds": 1.5},
-        "module_ai_review": {"status": "COMPLETED", "message": "Generated 6 patch suggestions", "elapsed_seconds": 2.4},
-        "languages": [
-            {"language": "Python", "files_count": 28, "lines_of_code": 4350, "percentage": 64.2},
-            {"language": "TypeScript", "files_count": 12, "lines_of_code": 1820, "percentage": 26.8},
-            {"language": "JSON / Manifest", "files_count": 4, "lines_of_code": 320, "percentage": 4.7},
-            {"language": "YAML Config", "files_count": 3, "lines_of_code": 290, "percentage": 4.3}
-        ],
-        "summary": {
-            "total_findings": 8,
-            "critical": 3,
-            "high": 3,
-            "medium": 2,
-            "low": 0,
-            "info": 0,
-            "scanners_used": [
-                "Bandit (Python SAST)",
-                "Semgrep AST Rules",
-                "Gitleaks Secret Scanner",
-                "OSV Dependency Scanner",
-                "LLM Governance Guardrails",
-                "OWASP ZAP / DAST Engine"
-            ],
-            "languages_detected": ["Python", "TypeScript", "JSON / Manifest", "YAML Config"],
-            "files_analyzed": 47,
-            "total_lines_of_code": 6780,
-            "risk_score": 92.5
-        },
-        "logs": [
-            "[14:00:00] Scan pipeline initialized for FinTech-Payment-Gateway.",
-            "[14:00:01] Cloned repository from GitHub (commit: a8f3b9c).",
-            "[14:00:02] Language detection complete. Primary: Python (64.2%).",
-            "[14:00:04] SAST & Secret Scanner identified 5 vulnerabilities.",
-            "[14:00:05] LLM Governance identified prompt injection risk in chatbot handler.",
-            "[14:00:07] DAST analysis spidered 8 endpoints.",
-            "[14:00:09] AI Code Review generated 6 patch recommendations.",
-            "[14:00:10] Unified PDF and JSON security report generated."
-        ],
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "completed_at": datetime.now(timezone.utc).isoformat()
-    }
-    db.scans.insert_one(demo_scan)
-
-    # Demo Findings
-    demo_findings = [
-        {
-            "id": "find-demo-001",
-            "scan_id": demo_scan_id,
-            "title": "SQL Injection in User Transaction Query",
-            "description": "Raw SQL query constructed using f-string parameter interpolation allows arbitrary SQL command execution and authentication bypass.",
-            "severity": "CRITICAL",
-            "category": "Injection (SQL/Command/LDAP)",
-            "scanner": "Semgrep AST Rules",
-            "rule_id": "PY-SQLI-FORMAT",
-            "file_path": "services/payment_service.py",
-            "line_number": 48,
-            "code_snippet": "cursor.execute(f\"SELECT * FROM transactions WHERE account_id = '{account_id}' AND status = 'ACTIVE'\")",
-            "cwe_ids": ["CWE-89"],
-            "remediation_guidance": "Use parameterized queries with database placeholder tuples: cursor.execute('SELECT * FROM transactions WHERE account_id = %s', (account_id,))",
-            "confidence": "HIGH",
-            "status": "OPEN",
-            "is_false_positive": False,
-            "created_at": datetime.now(timezone.utc).isoformat()
-        },
-        {
-            "id": "find-demo-002",
-            "scan_id": demo_scan_id,
-            "title": "AWS Access Key ID Exposed in Config",
-            "description": "Hardcoded production AWS Access Key ID found in cleartext repository configuration.",
-            "severity": "CRITICAL",
-            "category": "Sensitive Data & Secret Exposure",
-            "scanner": "Gitleaks Secret Scanner",
-            "rule_id": "GITLEAKS-AWS-KEY",
-            "file_path": "config/aws_client.py",
-            "line_number": 12,
-            "code_snippet": "AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'",
-            "cwe_ids": ["CWE-798", "CWE-312"],
-            "remediation_guidance": "Revoke AWS IAM key immediately and inject credentials via AWS Secrets Manager or environment variables.",
-            "confidence": "HIGH",
-            "status": "OPEN",
-            "is_false_positive": False,
-            "created_at": datetime.now(timezone.utc).isoformat()
-        },
-        {
-            "id": "find-demo-003",
-            "scan_id": demo_scan_id,
-            "title": "Unchecked Execution of LLM-Generated Output",
-            "description": "Executing AI model output directly with eval() creates a critical Remote Code Execution vulnerability.",
-            "severity": "CRITICAL",
-            "category": "LLM & AI Integration Security",
-            "scanner": "LLM Governance Guardrails",
-            "rule_id": "AI-UNSAFE-CODE-EXEC",
-            "file_path": "ai/assistant_agent.py",
-            "line_number": 89,
-            "code_snippet": "result = eval(model_output['calculator_code'])",
-            "cwe_ids": ["CWE-94", "CWE-20"],
-            "remediation_guidance": "Do not evaluate raw code generated by LLM models. Parse output into structured AST tokens or run in a restricted sandbox.",
-            "confidence": "HIGH",
-            "status": "OPEN",
-            "is_false_positive": False,
-            "created_at": datetime.now(timezone.utc).isoformat()
-        },
-        {
-            "id": "find-demo-004",
-            "scan_id": demo_scan_id,
-            "title": "OS Command Injection in Network Utility",
-            "description": "Passing unvalidated user hostname parameter to `os.system` allows arbitrary shell command execution.",
-            "severity": "HIGH",
-            "category": "Injection (SQL/Command/LDAP)",
-            "scanner": "Bandit (Python SAST)",
-            "rule_id": "BANDIT-B605",
-            "file_path": "utils/diagnostics.py",
-            "line_number": 34,
-            "code_snippet": "os.system(f'ping -c 1 {host_ip}')",
-            "cwe_ids": ["CWE-78"],
-            "remediation_guidance": "Use subprocess.run(['ping', '-c', '1', host_ip], shell=False) with strict IP address validation.",
-            "confidence": "HIGH",
-            "status": "OPEN",
-            "is_false_positive": False,
-            "created_at": datetime.now(timezone.utc).isoformat()
-        },
-        {
-            "id": "find-demo-005",
-            "scan_id": demo_scan_id,
-            "title": "Vulnerable Dependency: PyYAML Insecure Deserialization",
-            "description": "Package pyyaml==5.3.1 contains known Arbitrary Code Execution vulnerability (CVE-2020-14343).",
-            "severity": "HIGH",
-            "category": "Vulnerable Dependency",
-            "scanner": "OSV Dependency Scanner",
-            "rule_id": "CVE-2020-14343",
-            "file_path": "requirements.txt",
-            "line_number": 18,
-            "code_snippet": "pyyaml==5.3.1",
-            "cwe_ids": ["CWE-502", "CWE-1395"],
-            "remediation_guidance": "Upgrade pyyaml to version >=6.0 in requirements.txt.",
-            "confidence": "HIGH",
-            "status": "OPEN",
-            "is_false_positive": False,
-            "created_at": datetime.now(timezone.utc).isoformat()
-        },
-        {
-            "id": "find-demo-006",
-            "scan_id": demo_scan_id,
-            "title": "DAST: Missing Content-Security-Policy (CSP)",
-            "description": "Target server response headers do not include Content-Security-Policy, leaving client vulnerable to XSS.",
-            "severity": "MEDIUM",
-            "category": "Security Misconfiguration",
-            "scanner": "OWASP ZAP / DAST Engine",
-            "rule_id": "DAST-HDR-10038",
-            "file_path": "https://demo-banking.internal.app",
-            "line_number": None,
-            "code_snippet": "HTTP/1.1 200 OK\nServer: nginx\nContent-Type: text/html",
-            "cwe_ids": ["CWE-693"],
-            "remediation_guidance": "Configure web server to return 'Content-Security-Policy: default-src \\'self\\'; script-src \\'self\\'' header.",
-            "confidence": "HIGH",
-            "status": "OPEN",
-            "is_false_positive": False,
-            "created_at": datetime.now(timezone.utc).isoformat()
-        }
-    ]
-    db.findings.insert_many(demo_findings)
-
-    # Demo AI Reviews
-    demo_ai_review = {
-        "scan_id": demo_scan_id,
-        "total_recommendations": 3,
-        "approved_count": 0,
-        "rejected_count": 0,
-        "pending_count": 3,
-        "model_used": "Security-Specialized AI Engine",
-        "overall_code_quality_grade": "C+",
-        "key_strengths": [
-            "Good separation of business logic in service classes.",
-            "Explicit Pydantic data validation on incoming request schemas."
-        ],
-        "top_risks": [
-            "SQL Injection in payment service query string.",
-            "Unchecked eval() of LLM generated output in assistant agent."
-        ],
-        "recommendations": [
-            {
-                "id": "rev-demo-01",
-                "scan_id": demo_scan_id,
-                "file_path": "services/payment_service.py",
-                "line_number": 48,
-                "title": "Parameterized SQL Query Remediation",
-                "linked_finding_id": "find-demo-001",
-                "severity": "CRITICAL",
-                "category": "Injection (SQL/Command/LDAP)",
-                "explanation_simple": "Directly concatenating account_id into SQL string allows malicious SQL injection payloads.",
-                "root_cause": "F-string SQL query construction without parameterized driver queries.",
-                "patch": {
-                    "id": "patch-demo-01",
-                    "file_path": "services/payment_service.py",
-                    "line_start": 48,
-                    "line_end": 48,
-                    "original_code": "cursor.execute(f\"SELECT * FROM transactions WHERE account_id = '{account_id}' AND status = 'ACTIVE'\")",
-                    "suggested_code": "cursor.execute(\"SELECT * FROM transactions WHERE account_id = %s AND status = %s\", (account_id, 'ACTIVE'))",
-                    "diff_unified": "- cursor.execute(f\"SELECT * FROM transactions WHERE account_id = '{account_id}' AND status = 'ACTIVE'\")\n+ cursor.execute(\"SELECT * FROM transactions WHERE account_id = %s AND status = %s\", (account_id, 'ACTIVE'))",
-                    "explanation": "Replaces string formatting with safe DB-API parameter placeholders (%s).",
-                    "safety_notes": "Tested against PostgreSQL and MySQL adapters.",
-                    "status": "PENDING"
-                },
-                "maintainability_impact": "High: Prevents database compromise and standardizes SQL querying.",
-                "confidence_score": 0.99,
-                "status": "PENDING"
-            },
-            {
-                "id": "rev-demo-02",
-                "scan_id": demo_scan_id,
-                "file_path": "config/aws_client.py",
-                "line_number": 12,
-                "title": "Environment Variable Secret Management",
-                "linked_finding_id": "find-demo-002",
-                "severity": "CRITICAL",
-                "category": "Sensitive Data & Secret Exposure",
-                "explanation_simple": "Cleartext AWS access key in source code exposes cloud infrastructure to credential theft.",
-                "root_cause": "Hardcoded credential string in repository.",
-                "patch": {
-                    "id": "patch-demo-02",
-                    "file_path": "config/aws_client.py",
-                    "line_start": 12,
-                    "line_end": 12,
-                    "original_code": "AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'",
-                    "suggested_code": "AWS_ACCESS_KEY_ID = os.getenv('AWS_ACCESS_KEY_ID')\nif not AWS_ACCESS_KEY_ID:\n    raise ValueError('AWS_ACCESS_KEY_ID environment variable is missing.')",
-                    "diff_unified": "- AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'\n+ AWS_ACCESS_KEY_ID = os.getenv('AWS_ACCESS_KEY_ID')\n+ if not AWS_ACCESS_KEY_ID:\n+     raise ValueError('AWS_ACCESS_KEY_ID environment variable is missing.')",
-                    "explanation": "Loads AWS credentials from secure environment variables.",
-                    "safety_notes": "Add .env to .gitignore to avoid pushing secrets.",
-                    "status": "PENDING"
-                },
-                "maintainability_impact": "High: Meets 12-factor application security requirements.",
-                "confidence_score": 0.98,
-                "status": "PENDING"
-            }
-        ]
-    }
-    db.ai_reviews.insert_one(demo_ai_review)
-
-    return {"status": "SUCCESS", "message": "Demo data seeded successfully.", "scan_id": demo_scan_id}
-
-
-# -----------------------------------------------------------------------------
 # 12. Settings & AI Engine Configuration
 # -----------------------------------------------------------------------------
 class SystemSettingsUpdate(BaseModel):
@@ -1073,47 +872,69 @@ class SystemSettingsUpdate(BaseModel):
     dast_allow_local_targets: Optional[bool] = None
 
 
+def _get_user_settings_doc(user_id: str) -> Dict[str, Any]:
+    return db.user_settings.find_one({"user_id": user_id}) or {}
+
+
 @router.get("/settings", tags=["Settings"])
-async def get_system_settings():
+async def get_system_settings(current_user: Dict[str, Any] = Depends(get_current_user)):
+    cfg = _get_user_settings_doc(current_user["id"])
     return {
-        "ai_provider": settings.AI_PROVIDER,
-        "groq_configured": bool(settings.GROQ_API_KEY),
-        "groq_model": settings.GROQ_MODEL,
-        "ollama_url": settings.OLLAMA_URL,
-        "ollama_model": settings.OLLAMA_MODEL,
-        "openai_configured": bool(settings.OPENAI_API_KEY),
-        "openai_model": settings.OPENAI_MODEL,
-        "gemini_configured": bool(settings.GEMINI_API_KEY),
-        "max_upload_size_mb": settings.MAX_UPLOAD_SIZE_MB,
-        "dast_allow_local_targets": settings.DAST_ALLOW_LOCAL_TARGETS,
+        "ai_provider": cfg.get("ai_provider", settings.AI_PROVIDER),
+        "groq_configured": bool(cfg.get("groq_api_key") or settings.GROQ_API_KEY),
+        "groq_model": cfg.get("groq_model", settings.GROQ_MODEL),
+        "ollama_url": cfg.get("ollama_url", settings.OLLAMA_URL),
+        "ollama_model": cfg.get("ollama_model", settings.OLLAMA_MODEL),
+        "openai_configured": bool(cfg.get("openai_api_key") or settings.OPENAI_API_KEY),
+        "openai_model": cfg.get("openai_model", settings.OPENAI_MODEL),
+        "gemini_configured": bool(cfg.get("gemini_api_key") or settings.GEMINI_API_KEY),
+        "max_upload_size_mb": cfg.get("max_upload_size_mb", settings.MAX_UPLOAD_SIZE_MB),
+        "dast_allow_local_targets": cfg.get("dast_allow_local_targets", settings.DAST_ALLOW_LOCAL_TARGETS),
     }
 
 
 @router.post("/settings", tags=["Settings"])
-async def update_system_settings(payload: SystemSettingsUpdate):
+async def update_system_settings(
+    payload: SystemSettingsUpdate,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    user_id = current_user["id"]
+    existing = _get_user_settings_doc(user_id)
+    updates: Dict[str, Any] = {"user_id": user_id, "updated_at": datetime.now(timezone.utc).isoformat()}
+
     if payload.ai_provider is not None:
-        settings.AI_PROVIDER = payload.ai_provider.lower()
+        updates["ai_provider"] = payload.ai_provider.lower()
     if payload.groq_api_key is not None and payload.groq_api_key.strip():
-        settings.GROQ_API_KEY = payload.groq_api_key.strip()
+        updates["groq_api_key"] = payload.groq_api_key.strip()
     if payload.groq_model is not None and payload.groq_model.strip():
-        settings.GROQ_MODEL = payload.groq_model.strip()
+        updates["groq_model"] = payload.groq_model.strip()
     if payload.ollama_url is not None and payload.ollama_url.strip():
-        settings.OLLAMA_URL = payload.ollama_url.strip()
+        updates["ollama_url"] = payload.ollama_url.strip()
     if payload.ollama_model is not None and payload.ollama_model.strip():
-        settings.OLLAMA_MODEL = payload.ollama_model.strip()
+        updates["ollama_model"] = payload.ollama_model.strip()
     if payload.openai_api_key is not None and payload.openai_api_key.strip():
-        settings.OPENAI_API_KEY = payload.openai_api_key.strip()
+        updates["openai_api_key"] = payload.openai_api_key.strip()
     if payload.gemini_api_key is not None and payload.gemini_api_key.strip():
-        settings.GEMINI_API_KEY = payload.gemini_api_key.strip()
+        updates["gemini_api_key"] = payload.gemini_api_key.strip()
     if payload.max_upload_size_mb is not None:
-        settings.MAX_UPLOAD_SIZE_MB = payload.max_upload_size_mb
+        updates["max_upload_size_mb"] = payload.max_upload_size_mb
     if payload.dast_allow_local_targets is not None:
-        settings.DAST_ALLOW_LOCAL_TARGETS = payload.dast_allow_local_targets
+        updates["dast_allow_local_targets"] = payload.dast_allow_local_targets
+
+    if existing:
+        db.user_settings.update_one({"user_id": user_id}, {"$set": updates})
+    else:
+        db.user_settings.insert_one(updates)
+
+    merged = {**existing, **updates}
+    active_provider = merged.get("ai_provider", settings.AI_PROVIDER)
+    groq_model = merged.get("groq_model", settings.GROQ_MODEL)
+    ollama_model = merged.get("ollama_model", settings.OLLAMA_MODEL)
 
     return {
         "status": "SUCCESS",
         "message": "Settings updated successfully.",
-        "current_ai_provider": settings.AI_PROVIDER,
-        "current_model": settings.GROQ_MODEL if settings.AI_PROVIDER == "groq" else (settings.OLLAMA_MODEL if settings.AI_PROVIDER == "ollama" else settings.AI_PROVIDER)
+        "current_ai_provider": active_provider,
+        "current_model": groq_model if active_provider == "groq" else (ollama_model if active_provider == "ollama" else active_provider),
     }
 

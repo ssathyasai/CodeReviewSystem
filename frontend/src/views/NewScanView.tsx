@@ -232,24 +232,6 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
     }
   };
 
-  // Load Sample Project
-  const handleLoadSample = async () => {
-    setErrorMsg('');
-    setPhase('running');
-    setCurrentStage('Loading sample vulnerable project and AI patches...');
-    try {
-      const res = await ApiService.seedDemoData();
-      if (res.scan_id) {
-        setCurrentScanId(res.scan_id);
-        if (onScanChange) onScanChange(res.scan_id);
-        loadScanData(res.scan_id);
-      }
-    } catch (err: any) {
-      setErrorMsg('Failed to load sample project.');
-      setPhase('input');
-    }
-  };
-
   // Copy code
   const handleCopyCode = (text: string, patchId: string) => {
     navigator.clipboard.writeText(text);
@@ -415,35 +397,33 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
 
             {/* Quick Actions */}
             <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
-              <a
-                href={ApiService.getFixedZipUrl(scan.id)}
-                download
+              <button
+                type="button"
+                onClick={() => ApiService.downloadFixedZip(scan.id, scan.project_name)}
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-2 shadow-xs shadow-emerald-200 cursor-pointer"
                 title="Download 100% production-ready, remediated repository ZIP"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download Production Code (.ZIP)</span>
-              </a>
+              </button>
 
-              <a
-                href={ApiService.getReportPdfUrl(scan.id)}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                onClick={() => ApiService.downloadReportPdf(scan.id, scan.project_name)}
                 className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-2 shadow-xs shadow-blue-200 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>PDF Report</span>
-              </a>
+              </button>
 
-              <a
-                href={ApiService.getReportJsonUrl(scan.id)}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                onClick={() => ApiService.downloadReportJson(scan.id, scan.project_name)}
                 className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <FileText className="w-3.5 h-3.5 text-slate-500" />
                 <span>Export JSON</span>
-              </a>
+              </button>
 
               <button
                 type="button"
@@ -471,14 +451,14 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
                 </p>
               </div>
             </div>
-            <a
-              href={ApiService.getFixedZipUrl(scan.id)}
-              download
+            <button
+              type="button"
+              onClick={() => ApiService.downloadFixedZip(scan.id, scan.project_name)}
               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold flex items-center gap-1.5 shrink-0 self-start sm:self-auto cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Download Clean ZIP</span>
-            </a>
+            </button>
           </div>
         )}
 
@@ -546,9 +526,9 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
                 </button>
               )}
 
-              <a
-                href={ApiService.getFixedZipUrl(scan.id)}
-                download
+              <button
+                type="button"
+                onClick={() => ApiService.downloadFixedZip(scan.id, scan.project_name)}
                 className={`px-5 py-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer ${
                   isCertifiedReady
                     ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/20'
@@ -557,7 +537,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
               >
                 <Download className="w-4 h-4" />
                 <span>{isCertifiedReady ? 'Download Production Code (.ZIP)' : 'Download Clean Archive (.ZIP)'}</span>
-              </a>
+              </button>
             </div>
           </div>
         </div>
@@ -1116,28 +1096,6 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
   // =========================================================================
   return (
     <div className="p-8 max-w-4xl mx-auto space-y-7">
-      {/* Header Banner */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-2xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-bold text-slate-900 tracking-tight">New Security Scan</h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Select your codebase source below. Run the pipeline to view immediate vulnerability results and AI-corrected code suggestions.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleLoadSample}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-semibold transition-colors cursor-pointer self-start sm:self-auto shrink-0 shadow-2xs"
-            title="Load ready-to-test vulnerable project with SQL injection and credential leaks"
-          >
-            <Sparkles className="w-4 h-4 text-purple-600" />
-            <span>Load Sample Project</span>
-          </button>
-        </div>
-      </div>
-
       {errorMsg && (
         <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2.5">
           <AlertCircle className="w-4 h-4 shrink-0" />
