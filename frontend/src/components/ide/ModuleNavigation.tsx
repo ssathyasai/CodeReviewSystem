@@ -1,7 +1,6 @@
 import React from 'react';
 
 export type WorkspaceModuleId =
-  | 'overview'
   | 'code-review'
   | 'sast'
   | 'dast'

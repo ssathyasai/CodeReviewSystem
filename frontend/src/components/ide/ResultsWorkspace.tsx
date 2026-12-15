@@ -36,7 +36,6 @@ import { SastWorkspace } from './SastWorkspace';
 import { DastWorkspace } from './DastWorkspace';
 import { GovernanceWorkspace } from './GovernanceWorkspace';
 import { VerificationPanel } from './VerificationPanel';
-import { OverviewTab } from '../results/OverviewTab';
 import { ResultsReportsTab } from '../results/ResultsReportsTab';
 
 interface Props {
@@ -66,7 +65,6 @@ export const ResultsWorkspace: React.FC<Props> = ({
 
   // Default to Code Review & Quality immediately after scan completion
   const [activeModule, setActiveModule] = useState<WorkspaceModuleId>('code-review');
-  const [previousScan, setPreviousScan] = useState<Scan | null>(null);
   const [artifacts, setArtifacts] = useState<ScanArtifacts | null>(null);
   const [loadingArtifacts, setLoadingArtifacts] = useState(false);
 
@@ -118,28 +116,14 @@ export const ResultsWorkspace: React.FC<Props> = ({
     };
   }, []);
 
-  // Load artifact availability & previous scan for Overview comparison
+  // Load artifact availability
   useEffect(() => {
     let cancelled = false;
     setLoadingArtifacts(true);
-    Promise.all([
-      ApiService.getScanArtifacts(scan.id).catch(() => null),
-      ApiService.listScans(undefined, 50).catch(() => ({ scans: [] })),
-    ])
-      .then(([art, listRes]) => {
-        if (cancelled) return;
-        if (art) setArtifacts(art);
-        const candidates = (listRes?.scans || []).filter(
-          (s: Scan) =>
-            s.id !== scan.id &&
-            (s.project_name === scan.project_name ||
-              (s.source_identifier && s.source_identifier === scan.source_identifier)) &&
-            new Date(s.created_at).getTime() < new Date(scan.created_at).getTime()
-        );
-        candidates.sort(
-          (a: Scan, b: Scan) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-        );
-        setPreviousScan(candidates[0] || null);
+    ApiService.getScanArtifacts(scan.id)
+      .catch(() => null)
+      .then((art) => {
+        if (!cancelled && art) setArtifacts(art);
       })
       .finally(() => {
         if (!cancelled) setLoadingArtifacts(false);
@@ -147,7 +131,7 @@ export const ResultsWorkspace: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [scan.id, scan.project_name, scan.source_identifier, scan.created_at, scan.last_verification]);
+  }, [scan.id, scan.last_verification]);
 
   const handleSelectFile = useCallback((path: string) => {
     const norm = normalizePath(path);
@@ -332,7 +316,6 @@ export const ResultsWorkspace: React.FC<Props> = ({
 
   const navItems = useMemo(
     () => [
-      { id: 'overview' as WorkspaceModuleId, label: 'Overview' },
       {
         id: 'code-review' as WorkspaceModuleId,
         label: 'Code Review & Quality',
@@ -367,17 +350,6 @@ export const ResultsWorkspace: React.FC<Props> = ({
     activeModule === 'sast' ||
     activeModule === 'dast' ||
     activeModule === 'governance';
-
-  const handleOverviewSelectFinding = (finding: Finding) => {
-    const mod = getFindingModule(finding);
-    if (finding.file_path) {
-      handleSelectFile(finding.file_path);
-    }
-    if (mod === 'SAST') setActiveModule('sast');
-    else if (mod === 'DAST') setActiveModule('dast');
-    else if (mod === 'LLM Governance') setActiveModule('governance');
-    else setActiveModule('code-review');
-  };
 
   return (
     <div className="flex-1 flex flex-col min-h-0 w-full bg-[#F8FAFC]">
@@ -681,16 +653,6 @@ export const ResultsWorkspace: React.FC<Props> = ({
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto p-4 md:p-5">
-          {activeModule === 'overview' && (
-            <OverviewTab
-              scan={scan}
-              findings={findings}
-              previousScan={previousScan}
-              onSelectFinding={handleOverviewSelectFinding}
-              onNavigateTab={setActiveModule}
-            />
-          )}
-
           {activeModule === 'verification' && (
             <VerificationPanel
               scan={scan}
