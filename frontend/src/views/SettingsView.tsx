@@ -22,13 +22,19 @@ export const SettingsView: React.FC = () => {
   const [ollamaModel, setOllamaModel] = useState('qwen2.5-coder:latest');
   const [maxUploadMb, setMaxUploadMb] = useState(50);
   const [allowDastLocal, setAllowDastLocal] = useState(true);
+  const [configuredMap, setConfiguredMap] = useState<{ groq: boolean; openai: boolean; gemini: boolean }>({
+    groq: false,
+    openai: false,
+    gemini: false,
+  });
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [systemHealth, setSystemHealth] = useState<any>(null);
 
   useEffect(() => {
     ApiService.getHealth()
       .then((data) => setSystemHealth(data))
-      .catch((err) => console.error(err));
+      .catch(() => {});
 
     ApiService.getSettings()
       .then((data) => {
@@ -39,13 +45,19 @@ export const SettingsView: React.FC = () => {
           if (data.ollama_model) setOllamaModel(data.ollama_model);
           if (data.max_upload_size_mb) setMaxUploadMb(data.max_upload_size_mb);
           if (data.dast_allow_local_targets !== undefined) setAllowDastLocal(data.dast_allow_local_targets);
+          setConfiguredMap({
+            groq: Boolean(data.groq_configured),
+            openai: Boolean(data.openai_configured),
+            gemini: Boolean(data.gemini_configured),
+          });
         }
       })
-      .catch((err) => console.error('Failed to load settings:', err));
+      .catch((err) => setErrorMsg(err?.response?.data?.detail || 'Failed to load configuration.'));
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg('');
     try {
       await ApiService.updateSettings({
         ai_provider: provider,
@@ -58,10 +70,15 @@ export const SettingsView: React.FC = () => {
         max_upload_size_mb: Number(maxUploadMb),
         dast_allow_local_targets: allowDastLocal,
       });
+      setConfiguredMap((prev) => ({
+        groq: prev.groq || Boolean(groqKey.trim()),
+        openai: prev.openai || Boolean(openaiKey.trim()),
+        gemini: prev.gemini || Boolean(geminiKey.trim()),
+      }));
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 3000);
-    } catch (err) {
-      console.error('Failed to save settings:', err);
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || err?.message || 'Failed to save settings.');
     }
   };
 
@@ -82,10 +99,24 @@ export const SettingsView: React.FC = () => {
         </div>
       </div>
 
+      {errorMsg && (
+        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+          {errorMsg}
+        </div>
+      )}
+
       {savedSuccess && (
         <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>Configuration saved successfully. System preferences updated.</span>
+        </div>
+      )}
+
+      {((provider === 'groq' && !configuredMap.groq && !groqKey.trim()) ||
+        (provider === 'openai' && !configuredMap.openai && !openaiKey.trim()) ||
+        (provider === 'gemini' && !configuredMap.gemini && !geminiKey.trim())) && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+          No API key configured for <strong>{provider.toUpperCase()}</strong>. Scans will automatically fall back to the local rule-based security review engine until a key is saved.
         </div>
       )}
 

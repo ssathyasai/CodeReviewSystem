@@ -16,13 +16,14 @@ import type { Finding, Scan } from '../../types';
 import { SeverityBadge } from '../SeverityBadge';
 import { StatusBadge } from '../StatusBadge';
 import { formatDuration, getFindingModule, SEVERITY_COLORS, SEVERITY_ORDER } from '../../utils/findingHelpers';
+import type { WorkspaceModuleId } from '../ide/ModuleNavigation';
 
 interface Props {
   scan: Scan;
   findings: Finding[];
   previousScan?: Scan | null;
   onSelectFinding: (finding: Finding) => void;
-  onNavigateTab: (tab: 'issues' | 'ai-fixes' | 'explorer' | 'verification' | 'reports') => void;
+  onNavigateTab: (tab: WorkspaceModuleId) => void;
 }
 
 export const OverviewTab: React.FC<Props> = ({
@@ -97,6 +98,7 @@ export const OverviewTab: React.FC<Props> = ({
 
     return [
       {
+        moduleId: 'code-review' as WorkspaceModuleId,
         name: 'Code Quality',
         status:
           scan.module_sast?.status === 'SKIPPED'
@@ -113,6 +115,7 @@ export const OverviewTab: React.FC<Props> = ({
         coverage: totalEligible > 0 ? `${sastAnalyzed}/${totalEligible} files` : `${sastAnalyzed} files`,
       },
       {
+        moduleId: 'sast' as WorkspaceModuleId,
         name: 'SAST',
         status: scan.module_sast?.status || 'NOT_APPLICABLE',
         findingsCount: countByMod.SAST,
@@ -120,6 +123,7 @@ export const OverviewTab: React.FC<Props> = ({
         coverage: totalEligible > 0 ? `${sastAnalyzed}/${totalEligible} files` : `${sastAnalyzed} files`,
       },
       {
+        moduleId: 'dast' as WorkspaceModuleId,
         name: 'DAST',
         status: scan.module_dast?.status || 'NOT_APPLICABLE',
         findingsCount: countByMod.DAST,
@@ -127,6 +131,7 @@ export const OverviewTab: React.FC<Props> = ({
         coverage: scan.config?.dast_target_url ? '1 runtime target' : '0 targets',
       },
       {
+        moduleId: 'governance' as WorkspaceModuleId,
         name: 'LLM Governance',
         status: scan.module_governance?.status || 'SKIPPED',
         findingsCount: countByMod['LLM Governance'],
@@ -165,8 +170,79 @@ export const OverviewTab: React.FC<Props> = ({
     };
   }, [previousScan, scan, findings.length]);
 
+  const riskScore = scan.summary?.risk_score ?? 0;
+  const qualityGrade = scan.summary?.quality_grade || 'N/A';
+  const linesAnalyzed = cov?.lines_analyzed || scan.summary?.total_lines_of_code || 0;
+  const durationStr = formatDuration(scan.summary?.scan_duration_seconds);
+  const riskColor =
+    riskScore >= 70
+      ? 'text-[#DC2626]'
+      : riskScore >= 40
+      ? 'text-[#EA580C]'
+      : riskScore > 0
+      ? 'text-[#D97706]'
+      : 'text-[#16A34A]';
+
   return (
     <div className="space-y-4">
+      {/* Row 0: Summary Metrics (exclusively inside Overview) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-3 shadow-2xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+            Risk Score
+          </div>
+          <div className="mt-1 flex items-baseline gap-1">
+            <span className={`text-xl font-bold font-mono ${riskColor}`}>
+              {riskScore.toFixed(1)}
+            </span>
+            <span className="text-xs text-[#64748B] font-mono">/ 100</span>
+          </div>
+          <div className="text-[11px] text-[#64748B] mt-0.5">Higher score indicates higher risk</div>
+        </div>
+
+        <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-3 shadow-2xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+            Quality Grade
+          </div>
+          <div className="mt-1 text-xl font-bold font-mono text-[#0F172A]">{qualityGrade}</div>
+          <div className="text-[11px] text-[#64748B] mt-0.5">Derived from finding severity</div>
+        </div>
+
+        <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-3 shadow-2xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+            Total Findings
+          </div>
+          <div className="mt-1 text-xl font-bold font-mono text-[#0F172A]">{findings.length}</div>
+          <div className="text-[11px] text-[#64748B] mt-0.5">{activeFindings.length} active open</div>
+        </div>
+
+        <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-3 shadow-2xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+            Files Analyzed
+          </div>
+          <div className="mt-1 text-xl font-bold font-mono text-[#0F172A]">{analyzedFiles}</div>
+          <div className="text-[11px] text-[#64748B] mt-0.5">{discoveredFiles} discovered</div>
+        </div>
+
+        <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-3 shadow-2xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+            Lines of Code
+          </div>
+          <div className="mt-1 text-xl font-bold font-mono text-[#0F172A]">
+            {linesAnalyzed.toLocaleString()}
+          </div>
+          <div className="text-[11px] text-[#64748B] mt-0.5">Eligible text source</div>
+        </div>
+
+        <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-3 shadow-2xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+            Scan Duration
+          </div>
+          <div className="mt-1 text-xl font-bold font-mono text-[#0F172A]">{durationStr}</div>
+          <div className="text-[11px] text-[#64748B] mt-0.5">End-to-end execution</div>
+        </div>
+      </div>
+
       {/* Row 1: Charts & Coverage */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Severity Distribution Donut */}
@@ -282,10 +358,10 @@ export const OverviewTab: React.FC<Props> = ({
               </h3>
               <button
                 type="button"
-                onClick={() => onNavigateTab('explorer')}
+                onClick={() => onNavigateTab('code-review')}
                 className="text-xs font-medium text-[#2563EB] hover:underline cursor-pointer"
               >
-                Open Explorer
+                Open Workspace
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs">
@@ -396,8 +472,16 @@ export const OverviewTab: React.FC<Props> = ({
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
                 {moduleRows.map((row) => (
-                  <tr key={row.name} className="hover:bg-[#F8FAFC]">
-                    <td className="py-2.5 px-3 font-medium text-[#0F172A]">{row.name}</td>
+                  <tr
+                    key={row.name}
+                    onClick={() => onNavigateTab(row.moduleId)}
+                    className="hover:bg-blue-50/40 cursor-pointer transition-colors"
+                    title={`Open ${row.name} workspace`}
+                  >
+                    <td className="py-2.5 px-3 font-medium text-[#2563EB] hover:underline flex items-center gap-1">
+                      <span>{row.name}</span>
+                      <ChevronRight className="w-3.5 h-3.5 text-[#64748B]" />
+                    </td>
                     <td className="py-2.5 px-3">
                       <StatusBadge status={row.status} />
                     </td>
@@ -421,10 +505,10 @@ export const OverviewTab: React.FC<Props> = ({
             </h3>
             <button
               type="button"
-              onClick={() => onNavigateTab('issues')}
+              onClick={() => onNavigateTab('code-review')}
               className="text-xs font-medium text-[#2563EB] hover:underline cursor-pointer"
             >
-              View All Issues ({findings.length})
+              Open Code Review ({findings.length})
             </button>
           </div>
           {topPriorityFindings.length === 0 ? (

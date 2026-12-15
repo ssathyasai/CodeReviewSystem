@@ -144,7 +144,7 @@ export interface Scan {
 }
 
 export type ValidationStatus = 'VALIDATED' | 'UNVERIFIED' | 'REJECTED' | 'MANUAL_REVIEW_REQUIRED';
-export type SuggestionSource = 'AI_GENERATED' | 'RULE_BASED' | 'MANUAL_REVIEW_REQUIRED';
+export type SuggestionSource = 'AI_GENERATED' | 'DETERMINISTIC' | 'RULE_BASED' | 'MANUAL_REVIEW_REQUIRED';
 export type FeedbackType = 'HELPFUL' | 'INCORRECT_FIX' | 'FALSE_POSITIVE' | 'NEEDS_CONTEXT';
 
 export interface Finding {
@@ -193,6 +193,7 @@ export interface PatchSuggestion {
   suggestion_source?: SuggestionSource | string;
   validation_status?: ValidationStatus | string;
   validation_details?: string[];
+  allow_deletion?: boolean;
   status: 'PENDING' | 'APPROVE' | 'REJECT' | 'MARK_VERIFIED';
 }
 
@@ -236,6 +237,7 @@ export interface AiReviewSummary {
   rejected_count: number;
   pending_count: number;
   model_used: string;
+  provider_status?: string;
   overall_code_quality_grade: string;
   key_strengths: string[];
   top_risks: string[];

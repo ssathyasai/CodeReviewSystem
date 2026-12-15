@@ -71,3 +71,69 @@ export const SEVERITY_COLORS: Record<string, string> = {
   LOW: '#2563EB',
   INFO: '#64748B',
 };
+
+export function getMonacoLanguage(filePath?: string): string {
+  const name = (filePath || '').toLowerCase();
+  if (name.endsWith('.py') || name.endsWith('.pyw')) return 'python';
+  if (name.endsWith('.ts') || name.endsWith('.tsx')) return 'typescript';
+  if (name.endsWith('.js') || name.endsWith('.jsx') || name.endsWith('.mjs')) return 'javascript';
+  if (name.endsWith('.json')) return 'json';
+  if (name.endsWith('.html') || name.endsWith('.htm')) return 'html';
+  if (name.endsWith('.css') || name.endsWith('.scss')) return 'css';
+  if (name.endsWith('.yaml') || name.endsWith('.yml')) return 'yaml';
+  if (name.endsWith('.md')) return 'markdown';
+  if (name.endsWith('.sql')) return 'sql';
+  if (name.endsWith('.java')) return 'java';
+  if (name.endsWith('.go')) return 'go';
+  if (name.endsWith('.php')) return 'php';
+  if (name.endsWith('.rb')) return 'ruby';
+  if (name.endsWith('.c') || name.endsWith('.h')) return 'c';
+  if (name.endsWith('.cpp') || name.endsWith('.hpp') || name.endsWith('.cc')) return 'cpp';
+  if (name.endsWith('.cs')) return 'csharp';
+  if (name.endsWith('.xml')) return 'xml';
+  if (name.endsWith('.sh') || name.endsWith('.bash')) return 'shell';
+  return 'plaintext';
+}
+
+export function mapOwaspCategory(finding: Finding): string {
+  const cat = (finding.category || '').toLowerCase();
+  const cwes = (finding.cwe_ids || []).join(',');
+  if (cat.includes('injection') || cwes.includes('CWE-89') || cwes.includes('CWE-78') || cwes.includes('CWE-79')) {
+    return 'A03:2021 – Injection';
+  }
+  if (cat.includes('access control') || cwes.includes('CWE-22') || cwes.includes('CWE-639')) {
+    return 'A01:2021 – Broken Access Control';
+  }
+  if (cat.includes('sensitive') || cat.includes('crypto') || cwes.includes('CWE-798') || cwes.includes('CWE-327')) {
+    return 'A02:2021 – Cryptographic Failures';
+  }
+  if (cat.includes('dependency') || cwes.includes('CWE-1395')) {
+    return 'A06:2021 – Vulnerable & Outdated Components';
+  }
+  if (cat.includes('ssrf') || cwes.includes('CWE-918')) {
+    return 'A10:2021 – Server-Side Request Forgery';
+  }
+  if (cat.includes('deserialization') || cwes.includes('CWE-502')) {
+    return 'A08:2021 – Software & Data Integrity Failures';
+  }
+  if (cat.includes('misconfig') || cwes.includes('CWE-489')) {
+    return 'A05:2021 – Security Misconfiguration';
+  }
+  if (cat.includes('ai') || cat.includes('llm')) {
+    return 'OWASP LLM Top 10';
+  }
+  return 'General Security Control';
+}
+
+export function getSastSubgroup(finding: Finding): 'Secret Detection' | 'Dependency Analysis' | 'Security Rules' {
+  const scanner = (finding.scanner || '').toLowerCase();
+  const rule = (finding.rule_id || '').toUpperCase();
+  const cat = (finding.category || '').toLowerCase();
+  if (scanner.includes('gitleaks') || rule.startsWith('GITLEAKS') || cat.includes('secret')) {
+    return 'Secret Detection';
+  }
+  if (scanner.includes('osv') || scanner.includes('dependency') || cat.includes('dependency') || rule.startsWith('CVE-')) {
+    return 'Dependency Analysis';
+  }
+  return 'Security Rules';
+}

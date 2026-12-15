@@ -213,8 +213,10 @@ class RemediationService:
         if patch_val_status in {"REJECTED", "MANUAL_REVIEW_REQUIRED"}:
             return False, f"Manual review required: patch has validation status '{patch_val_status}'."
 
-        # Prefer validated patch from AI review
-        if suggested_code and orig_code and suggested_code != orig_code:
+        allow_deletion = bool((patch_meta or {}).get("allow_deletion", False))
+
+        # Prefer validated patch from AI review (including verified line deletions like unused imports)
+        if orig_code and (suggested_code != orig_code or allow_deletion) and (suggested_code or allow_deletion):
             val = validate_patch_recommendation(
                 file_path=clean_rel,
                 file_content=content,
@@ -224,6 +226,7 @@ class RemediationService:
                 llm_applicable_language=(patch_meta or {}).get("applicable_language"),
                 suggestion_source=(patch_meta or {}).get("suggestion_source", "RULE_BASED"),
                 line_number=line_no,
+                allow_deletion=allow_deletion,
             )
             if val["is_valid"] and val["patched_content"] is not None:
                 try:
@@ -231,9 +234,7 @@ class RemediationService:
                     return True, None
                 except Exception as e:
                     return False, f"Failed to write '{clean_rel}': {e}"
-            # If a patch was supplied explicitly and failed validation (e.g. wrong language/placeholder),
-            # reject rather than silently bypassing validation unless no patch existed.
-            if patch_meta and patch_meta.get("suggested_code"):
+            if patch_meta and (patch_meta.get("suggested_code") or allow_deletion):
                 return False, "Patch validation rejected: " + "; ".join(val["reasons"])
 
         # Fall back to targeted rule-based fix if finding metadata is available
@@ -347,8 +348,12 @@ class RemediationService:
             if (fp, rule, snip) in current_by_sig and current_by_sig[(fp, rule, snip)] > 0:
                 still_present = True
             elif (fp, rule) in current_by_rule:
-                # Check if same line or remaining occurrences exist for this rule in the same file
+                # Check if same line or remaining occurrences exist for this rule in the same file,
+                # skipping candidates whose distinct snippet already identifies another pre-existing finding.
                 for cand in current_by_rule[(fp, rule)]:
+                    _, _, cand_snip = _finding_signature(cand)
+                    if snip and cand_snip and cand_snip != snip and (fp, rule, cand_snip) in previous_sigs:
+                        continue
                     cand_line = cand.get("line_number") if isinstance(cand, dict) else getattr(cand, "line_number", None)
                     pf_line = pf.get("line_number")
                     if pf_line is None or cand_line is None or abs(int(cand_line) - int(pf_line)) <= 3:

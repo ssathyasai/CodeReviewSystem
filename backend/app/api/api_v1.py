@@ -925,7 +925,8 @@ async def apply_review_action(
             if action == ReviewActionEnum.APPROVE:
                 patch_obj = r.get("patch") or {}
                 val_status = r.get("validation_status") or patch_obj.get("validation_status")
-                if not patch_obj.get("suggested_code") or val_status in {"REJECTED", "MANUAL_REVIEW_REQUIRED"}:
+                has_code_or_del = bool(patch_obj.get("suggested_code") or patch_obj.get("allow_deletion"))
+                if not has_code_or_del or val_status in {"REJECTED", "MANUAL_REVIEW_REQUIRED"}:
                     raise HTTPException(
                         status_code=400,
                         detail="Cannot approve for automated apply: manual review is required or suggestion failed validation.",
@@ -1122,12 +1123,15 @@ async def download_remediated_zip(scan_id: str, current_user: Dict[str, Any] = D
 
     remediated_zip = settings.REPORTS_DIR / f"{scan_id}_remediated.zip"
     if not remediated_zip.exists():
-        target_ws_str = scan.get("remediated_workspace_path") or scan.get("workspace_path")
-        if not target_ws_str:
-            raise HTTPException(status_code=404, detail="Workspace directory unavailable.")
-        target_ws = Path(target_ws_str)
+        rem_ws_str = scan.get("remediated_workspace_path")
+        if not rem_ws_str:
+            raise HTTPException(
+                status_code=404,
+                detail="No modified archive exists yet. Apply approved fixes first.",
+            )
+        target_ws = Path(rem_ws_str)
         if not target_ws.exists():
-            raise HTTPException(status_code=404, detail="Workspace files not found on disk.")
+            raise HTTPException(status_code=404, detail="Remediated workspace files not found on disk.")
         RemediationService.package_workspace_zip(target_ws, remediated_zip)
 
     if not remediated_zip.exists():
@@ -1336,9 +1340,7 @@ async def get_scan_report(
     scan_obj = Scan(**scan_doc)
 
     if format == "pdf":
-        pdf_path = settings.REPORTS_DIR / f"security_report_{scan_id}.pdf"
-        if not pdf_path.exists():
-            pdf_path = ReportGenerator.generate_pdf_report(scan_obj, findings, None, ai_review, None)
+        pdf_path = ReportGenerator.generate_pdf_report(scan_obj, findings, None, ai_review, None)
         return FileResponse(
             str(pdf_path),
             media_type="application/pdf",

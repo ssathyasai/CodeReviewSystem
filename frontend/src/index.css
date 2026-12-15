@@ -108,3 +108,55 @@
 .animate-pulse-border {
   animation: pulseBorder 3s ease-in-out infinite;
 }
+
+/* Monaco Editor IDE severity decorations */
+.monaco-line-critical {
+  background-color: rgba(220, 38, 38, 0.08);
+}
+.monaco-line-high {
+  background-color: rgba(234, 88, 12, 0.08);
+}
+.monaco-line-medium {
+  background-color: rgba(217, 119, 6, 0.08);
+}
+.monaco-line-low {
+  background-color: rgba(37, 99, 235, 0.06);
+}
+
+.monaco-inline-underline-critical {
+  text-decoration: underline wavy #DC2626 1.5px;
+}
+.monaco-inline-underline-high {
+  text-decoration: underline wavy #EA580C 1.5px;
+}
+.monaco-inline-underline-medium {
+  text-decoration: underline wavy #D97706 1.5px;
+}
+.monaco-inline-underline-low {
+  text-decoration: underline wavy #2563EB 1.5px;
+}
+
+.monaco-glyph-critical::before,
+.monaco-glyph-high::before,
+.monaco-glyph-medium::before,
+.monaco-glyph-low::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  margin-left: 4px;
+  margin-top: 6px;
+}
+.monaco-glyph-critical::before {
+  background-color: #DC2626;
+}
+.monaco-glyph-high::before {
+  background-color: #EA580C;
+}
+.monaco-glyph-medium::before {
+  background-color: #D97706;
+}
+.monaco-glyph-low::before {
+  background-color: #2563EB;
+}

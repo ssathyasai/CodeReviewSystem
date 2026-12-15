@@ -11,7 +11,7 @@ import {
 import { ApiService } from '../services/api';
 import type { Finding, Scan, AiReviewSummary, ScanDirectoryInfo } from '../types';
 import { PipelineRunningAnimation } from '../components/PipelineRunningAnimation';
-import { ScanResultsView } from '../components/results/ScanResultsView';
+import { ResultsWorkspace } from '../components/ide/ResultsWorkspace';
 import { ResultsSkeleton } from '../components/Skeleton';
 
 interface Props {
@@ -256,13 +256,13 @@ export const NewScanView: React.FC<Props> = ({
     );
   }
 
-  // VIEW MODE 2: REDESIGNED SCAN RESULTS DASHBOARD
+  // VIEW MODE 2: IDE-STYLE SCAN RESULTS WORKSPACE
   if (phase === 'results' && scan) {
     if (loadingResults && findings.length === 0 && !aiReviews && !directoryInfo) {
       return <ResultsSkeleton />;
     }
     return (
-      <ScanResultsView
+      <ResultsWorkspace
         scan={scan}
         findings={findings}
         aiReviews={aiReviews}

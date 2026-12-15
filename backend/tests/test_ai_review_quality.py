@@ -515,3 +515,184 @@ def test_results_artifacts_revalidate_rescan_and_binary_guard():
         orig_zip = settings.REPORTS_DIR / f"{scan_id}_original.zip"
         if orig_zip.exists():
             orig_zip.unlink(missing_ok=True)
+
+
+@pytest.mark.anyio
+async def test_deterministic_python_code_quality_fixes_and_apply_delete():
+    from backend.app.models.ai_review import ReviewActionEnum, SuggestionSourceEnum
+    from backend.app.models.scan import InputTypeEnum, Scan, ScanStatusEnum
+
+    scan_id = f"scan-det-{uuid.uuid4().hex[:6]}"
+    ws = settings.WORKSPACES_DIR / scan_id
+    ws.mkdir(parents=True, exist_ok=True)
+    source = (
+        "import os\n"
+        "from math import sin, cos\n"
+        "\n"
+        "def process(x, items=[]):\n"
+        "    temp_unused = 42\n"
+        "    try:\n"
+        "        return sin(x)\n"
+        "    except:\n"
+        "        return 0\n"
+    )
+    (ws / "quality_demo.py").write_text(source, encoding="utf-8")
+
+    findings = [
+        Finding(
+            id="f-ui-1",
+            scan_id=scan_id,
+            title="Unused Import: 'os'",
+            description="Unused import 'os' in quality_demo.py",
+            severity=SeverityEnum.LOW,
+            category=FindingCategoryEnum.CODE_QUALITY,
+            scanner=ScannerTypeEnum.MULTI_LANG_SAST,
+            rule_id="CODE-UNUSED-IMPORT",
+            file_path="quality_demo.py",
+            line_number=1,
+            code_snippet="import os",
+        ),
+        Finding(
+            id="f-ui-2",
+            scan_id=scan_id,
+            title="Unused Import: 'cos'",
+            description="Unused import 'cos' from math",
+            severity=SeverityEnum.LOW,
+            category=FindingCategoryEnum.CODE_QUALITY,
+            scanner=ScannerTypeEnum.MULTI_LANG_SAST,
+            rule_id="CODE-UNUSED-IMPORT",
+            file_path="quality_demo.py",
+            line_number=2,
+            code_snippet="from math import sin, cos",
+        ),
+        Finding(
+            id="f-md-1",
+            scan_id=scan_id,
+            title="Mutable Default Argument 'items'",
+            description="Mutable list default argument in process()",
+            severity=SeverityEnum.MEDIUM,
+            category=FindingCategoryEnum.CODE_QUALITY,
+            scanner=ScannerTypeEnum.MULTI_LANG_SAST,
+            rule_id="CODE-MUTABLE-DEFAULT",
+            file_path="quality_demo.py",
+            line_number=4,
+            code_snippet="def process(x, items=[]):",
+        ),
+        Finding(
+            id="f-uv-1",
+            scan_id=scan_id,
+            title="Unused Local Variable 'temp_unused'",
+            description="Local variable 'temp_unused' is assigned but never used.",
+            severity=SeverityEnum.LOW,
+            category=FindingCategoryEnum.CODE_QUALITY,
+            scanner=ScannerTypeEnum.MULTI_LANG_SAST,
+            rule_id="CODE-UNUSED-VARIABLE",
+            file_path="quality_demo.py",
+            line_number=5,
+            code_snippet="    temp_unused = 42",
+        ),
+        Finding(
+            id="f-be-1",
+            scan_id=scan_id,
+            title="Broad Bare Except Block",
+            description="Bare except catches SystemExit and KeyboardInterrupt.",
+            severity=SeverityEnum.MEDIUM,
+            category=FindingCategoryEnum.CODE_QUALITY,
+            scanner=ScannerTypeEnum.MULTI_LANG_SAST,
+            rule_id="CODE-BARE-EXCEPT",
+            file_path="quality_demo.py",
+            line_number=8,
+            code_snippet="    except:",
+        ),
+    ]
+
+    try:
+        summary = await AiReviewEngine.generate_code_reviews(ws, findings, scan_id)
+        assert len(summary.recommendations) == 5
+
+        by_finding = {r.linked_finding_id: r for r in summary.recommendations}
+        for fid in ["f-ui-1", "f-ui-2", "f-md-1", "f-uv-1", "f-be-1"]:
+            rec = by_finding[fid]
+            assert rec.validation_status == ValidationStatusEnum.VALIDATED.value
+            assert rec.suggestion_source == SuggestionSourceEnum.DETERMINISTIC.value
+            assert rec.patch is not None
+
+        assert by_finding["f-ui-1"].patch.allow_deletion is True
+        assert by_finding["f-ui-1"].patch.suggested_code == ""
+        assert by_finding["f-ui-2"].patch.suggested_code == "from math import sin"
+        assert "items=None" in by_finding["f-md-1"].patch.suggested_code
+        assert "_ = 42" in by_finding["f-uv-1"].patch.suggested_code
+        assert "except Exception as exc:" in by_finding["f-be-1"].patch.suggested_code
+
+        # Persist scan, approve unused import deletion, and apply into isolated remediated workspace
+        scan_doc = Scan(
+            id=scan_id,
+            project_name="det-demo",
+            input_type=InputTypeEnum.ZIP,
+            source_identifier="det.zip",
+            status=ScanStatusEnum.COMPLETED,
+            workspace_path=str(ws),
+        )
+        db.scans.insert_one(scan_doc.model_dump())
+        db.findings.insert_many([f.model_dump() for f in findings])
+        rec_delete = by_finding["f-ui-1"]
+        rec_delete.status = ReviewActionEnum.APPROVE
+        summary.recommendations = [
+            rec_delete if r.id == rec_delete.id else r for r in summary.recommendations
+        ]
+        db.ai_reviews.insert_one(summary.model_dump())
+
+        res = RemediationService.apply_all_fixes(
+            scan_id, recommendation_ids=[rec_delete.id]
+        )
+        assert res["fixes_applied_count"] == 1
+        assert "f-ui-1" in res["verified_finding_ids"]
+
+        # Original workspace preserved, remediated copy removed `import os` cleanly
+        assert "import os" in (ws / "quality_demo.py").read_text(encoding="utf-8")
+        rem_text = (settings.WORKSPACES_DIR / f"{scan_id}_remediated" / "quality_demo.py").read_text(encoding="utf-8")
+        assert "import os" not in rem_text
+        assert "from math import sin, cos" in rem_text
+    finally:
+        _cleanup_scan(scan_id)
+
+
+@pytest.mark.anyio
+async def test_ai_review_provider_diagnostic_reported_when_key_missing():
+    scan_id = f"scan-diag-{uuid.uuid4().hex[:6]}"
+    ws = settings.WORKSPACES_DIR / scan_id
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "complex_mod.py").write_text(
+        "def huge_fn(a, b):\n    if a and b:\n        return a + b\n    return 0\n",
+        encoding="utf-8",
+    )
+    finding = Finding(
+        id="f-hc-1",
+        scan_id=scan_id,
+        title="High Cyclomatic Complexity in huge_fn",
+        description="Function exceeds complexity threshold.",
+        severity=SeverityEnum.MEDIUM,
+        category=FindingCategoryEnum.CODE_QUALITY,
+        scanner=ScannerTypeEnum.MULTI_LANG_SAST,
+        rule_id="CODE-HIGH-COMPLEXITY",
+        file_path="complex_mod.py",
+        line_number=1,
+        code_snippet="def huge_fn(a, b):",
+    )
+
+    try:
+        summary = await AiReviewEngine.generate_code_reviews(
+            ws,
+            [finding],
+            scan_id,
+            user_settings={"ai_provider": "gemini", "gemini_api_key": "", "groq_api_key": "", "openai_api_key": ""},
+        )
+        assert summary.provider_status is not None
+        assert "GEMINI" in summary.provider_status.upper() or "KEY" in summary.provider_status.upper()
+        assert len(summary.recommendations) == 1
+        rec = summary.recommendations[0]
+        assert rec.validation_status == ValidationStatusEnum.MANUAL_REVIEW_REQUIRED.value
+        assert rec.patch is None
+        assert "Manual review required" in (rec.manual_review_reason or "")
+    finally:
+        _cleanup_scan(scan_id)

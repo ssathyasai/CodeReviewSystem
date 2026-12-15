@@ -321,6 +321,7 @@ def _locate_and_apply(
     orig_code: str,
     suggested_code: str,
     line_number: Optional[int],
+    allow_deletion: bool = False,
 ) -> Tuple[Optional[str], str, str, Optional[str]]:
     """
     Locates orig_code inside file_content and constructs patched_content preserving indentation.
@@ -328,6 +329,21 @@ def _locate_and_apply(
     """
     if not orig_code.strip():
         return None, "", "", "Original code snippet is empty."
+
+    if allow_deletion and not suggested_code.strip():
+        # Match full line(s) near line_number and remove cleanly
+        stripped_orig = orig_code.strip()
+        lines = file_content.splitlines(keepends=True)
+        search_order = list(range(len(lines)))
+        if line_number and 1 <= line_number <= len(lines):
+            idx = line_number - 1
+            search_order = sorted(range(len(lines)), key=lambda i: abs(i - idx))
+        for i in search_order:
+            if lines[i].strip() == stripped_orig:
+                matched = lines[i].rstrip("\r\n")
+                new_lines = lines[:i] + lines[i + 1:]
+                return "".join(new_lines), matched, "", None
+        return None, "", "", "Target line for deletion was not found in file."
 
     if orig_code in file_content:
         return file_content.replace(orig_code, suggested_code, 1), orig_code, suggested_code, None
@@ -341,19 +357,18 @@ def _locate_and_apply(
         idx = line_number - 1
         search_order = sorted(range(len(lines)), key=lambda i: abs(i - idx))
 
-    orig_lines = stripped_orig.splitlines()
+    orig_lines = [ln.strip() for ln in stripped_orig.splitlines()]
     if len(orig_lines) == 1:
         for i in search_order:
             raw_line = lines[i]
-            if stripped_orig in raw_line:
+            if orig_lines[0] in raw_line:
                 indent = raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]
                 line_ending = "\n" if raw_line.endswith("\n") else ""
                 sug_lines = suggested_code.splitlines()
-                # Preserve leading indent for single- or multi-line replacement
                 if len(sug_lines) == 1:
-                    aligned = raw_line.replace(stripped_orig, sug_lines[0].strip(), 1)
+                    aligned = raw_line.replace(orig_lines[0], sug_lines[0].strip(), 1)
                 else:
-                    if raw_line.strip() == stripped_orig:
+                    if raw_line.strip() == orig_lines[0]:
                         base_sug_indent = len(sug_lines[0]) - len(sug_lines[0].lstrip(" \t"))
                         reindented = []
                         for k, sl in enumerate(sug_lines):
@@ -366,6 +381,28 @@ def _locate_and_apply(
                 new_lines = list(lines)
                 new_lines[i] = aligned
                 return "".join(new_lines), raw_line.rstrip("\r\n"), aligned.rstrip("\r\n"), None
+    else:
+        # Multi-line whitespace-tolerant block matching
+        span = len(orig_lines)
+        for i in search_order:
+            if i + span > len(lines):
+                continue
+            window = [lines[i + k].strip() for k in range(span)]
+            if window == orig_lines:
+                first_raw = lines[i]
+                indent = first_raw[: len(first_raw) - len(first_raw.lstrip(" \t"))]
+                last_ending = "\n" if lines[i + span - 1].endswith("\n") else ""
+                sug_lines = suggested_code.splitlines()
+                base_sug_indent = len(sug_lines[0]) - len(sug_lines[0].lstrip(" \t")) if sug_lines else 0
+                reindented = []
+                for k, sl in enumerate(sug_lines):
+                    rel_sl = sl[base_sug_indent:] if sl.startswith((" " * base_sug_indent, "\t" * base_sug_indent)) else sl.lstrip(" \t")
+                    suffix = "\n" if k < len(sug_lines) - 1 else last_ending
+                    reindented.append((indent + rel_sl if rel_sl.strip() else "") + suffix)
+                aligned = "".join(reindented)
+                new_lines = lines[:i] + [aligned] + lines[i + span:]
+                matched_block = "".join(lines[i:i + span]).rstrip("\r\n")
+                return "".join(new_lines), matched_block, aligned.rstrip("\r\n"), None
 
     return None, "", "", "Original code snippet does not match target file contents."
 
@@ -424,6 +461,7 @@ def validate_patch_recommendation(
     llm_applicable_language: Optional[str] = None,
     suggestion_source: str = "RULE_BASED",
     line_number: Optional[int] = None,
+    allow_deletion: bool = False,
 ) -> Dict[str, Any]:
     """
     Validates a candidate code patch against language compatibility, placeholder detection,
@@ -433,7 +471,7 @@ def validate_patch_recommendation(
     norm_expected = normalize_language_name(expected_language)
     sug_clean = (suggested_code or "").strip("\r\n")
 
-    if not sug_clean or not sug_clean.strip():
+    if not allow_deletion and (not sug_clean or not sug_clean.strip()):
         return {
             "is_valid": False,
             "validation_status": "REJECTED",
@@ -462,20 +500,21 @@ def validate_patch_recommendation(
             )
 
     # 2. Placeholder / explanatory text / generic example detection
-    if _is_comment_only(sug_clean, norm_expected):
-        reasons.append("Suggestion contains only comments or explanatory text without executable replacement code.")
+    if not (allow_deletion and not sug_clean.strip()):
+        if _is_comment_only(sug_clean, norm_expected):
+            reasons.append("Suggestion contains only comments or explanatory text without executable replacement code.")
     for pat in PLACEHOLDER_PATTERNS:
         if pat.search(sug_clean):
             reasons.append(f"Suggestion contains placeholder or generic example pattern ({pat.pattern}).")
             break
 
     # 3. Cross-language syntax token checks
-    if norm_expected == "Python":
+    if norm_expected == "Python" and sug_clean.strip():
         for pat in JS_IN_PYTHON_MARKERS:
             if pat.search(sug_clean):
                 reasons.append("Suggestion contains non-Python (JavaScript/React/C/Java/Go) syntax.")
                 break
-    elif norm_expected in {"JavaScript", "TypeScript"}:
+    elif norm_expected in {"JavaScript", "TypeScript"} and sug_clean.strip():
         for pat in PYTHON_IN_JS_MARKERS:
             if pat.search(sug_clean):
                 reasons.append("Suggestion contains Python-specific syntax for a JavaScript/TypeScript file.")
@@ -493,7 +532,7 @@ def validate_patch_recommendation(
 
     # 4. Patch applicability against actual file content
     patched_content, matched_orig, aligned_sug, loc_err = _locate_and_apply(
-        file_content, original_code, sug_clean, line_number
+        file_content, original_code, sug_clean, line_number, allow_deletion=allow_deletion
     )
     if loc_err or patched_content is None:
         return {
@@ -564,13 +603,13 @@ def validate_patch_recommendation(
                 "matched_original": matched_orig,
                 "applied_suggested": "",
             }
-        validation_status = "VALIDATED" if suggestion_source == "RULE_BASED" else "UNVERIFIED"
+        validation_status = "VALIDATED" if suggestion_source in {"RULE_BASED", "DETERMINISTIC"} else "UNVERIFIED"
         reasons.append(
             "Passed language compatibility, applicability, and delimiter checks"
             + ("; full compiler typecheck requires project build." if validation_status == "UNVERIFIED" else ".")
         )
     else:
-        validation_status = "VALIDATED" if suggestion_source == "RULE_BASED" else "UNVERIFIED"
+        validation_status = "VALIDATED" if suggestion_source in {"RULE_BASED", "DETERMINISTIC"} else "UNVERIFIED"
         reasons.append("Passed language compatibility and patch applicability checks.")
 
     return {

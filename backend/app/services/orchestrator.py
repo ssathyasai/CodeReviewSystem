@@ -224,7 +224,7 @@ class ScanOrchestrator:
                     for r in ai_review.recommendations
                     if r.linked_finding_id
                     and r.patch
-                    and r.patch.suggested_code
+                    and (r.patch.suggested_code or r.patch.allow_deletion)
                     and r.validation_status in {"VALIDATED", "UNVERIFIED"}
                 }
                 for f in all_findings:

@@ -20,6 +20,7 @@ class ValidationStatusEnum(str, Enum):
 
 class SuggestionSourceEnum(str, Enum):
     AI_GENERATED = "AI_GENERATED"
+    DETERMINISTIC = "DETERMINISTIC"
     RULE_BASED = "RULE_BASED"
     MANUAL_REVIEW_REQUIRED = "MANUAL_REVIEW_REQUIRED"
 
@@ -46,6 +47,7 @@ class PatchSuggestion(BaseModel):
     suggestion_source: str = SuggestionSourceEnum.RULE_BASED.value
     validation_status: str = ValidationStatusEnum.VALIDATED.value
     validation_details: List[str] = Field(default_factory=list)
+    allow_deletion: bool = False
     status: ReviewActionEnum = ReviewActionEnum.PENDING
 
 
@@ -90,6 +92,7 @@ class AiReviewSummary(BaseModel):
     rejected_count: int = 0
     pending_count: int = 0
     model_used: str = "Local Security-Specialized Review Engine"
+    provider_status: Optional[str] = None
     overall_code_quality_grade: str = "B+"
     key_strengths: List[str] = Field(default_factory=list)
     top_risks: List[str] = Field(default_factory=list)

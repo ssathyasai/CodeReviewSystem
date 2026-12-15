@@ -22,8 +22,17 @@ function App() {
   const [currentView, setCurrentView] = useState<ViewId>('new-scan');
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
   const [scanPhase, setScanPhase] = useState<'input' | 'running' | 'results'>('input');
-  const [isNavOpen, setIsNavOpen] = useState<boolean>(true);
+  const [isNavOpen, setIsNavOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
   const [uiZoom, setUiZoom] = useState<number>(100);
+  const isViewingResults = currentView === 'new-scan' && scanPhase === 'results';
+
+  useEffect(() => {
+    if (isViewingResults) {
+      setIsNavOpen(false);
+    }
+  }, [isViewingResults]);
 
   useEffect(() => {
     ApiService.setUnauthorizedHandler(() => {
@@ -159,13 +168,15 @@ function App() {
           onNavigate={handleNavigate}
           activeScanId={activeScanId}
           isOpen={isNavOpen}
+          iconOnly={isViewingResults}
           onClose={() => setIsNavOpen(false)}
+          onExpand={() => setIsNavOpen(true)}
         />
 
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
           <TopNav
             currentView={currentView}
-            isViewingResults={currentView === 'new-scan' && scanPhase === 'results'}
+            isViewingResults={isViewingResults}
             onNavigate={handleNavigate}
             user={currentUser}
             onLogout={handleLogout}
@@ -175,8 +186,13 @@ function App() {
             onZoomChange={setUiZoom}
           />
 
-          <main className="flex-1 overflow-y-auto">
-            <div style={{ zoom: uiZoom / 100 }}>{renderContent()}</div>
+          <main className={`flex-1 min-h-0 ${isViewingResults ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'}`}>
+            <div
+              className={isViewingResults ? 'flex-1 flex flex-col min-h-0 w-full' : undefined}
+              style={uiZoom !== 100 ? { zoom: uiZoom / 100 } : undefined}
+            >
+              {renderContent()}
+            </div>
           </main>
         </div>
       </div>
