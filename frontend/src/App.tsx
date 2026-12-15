@@ -17,6 +17,8 @@ function App() {
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [currentView, setCurrentView] = useState<ViewId>('new-scan');
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
+  const [isNavOpen, setIsNavOpen] = useState<boolean>(true);
+  const [uiZoom, setUiZoom] = useState<number>(105);
 
   useEffect(() => {
     ApiService.setUnauthorizedHandler(() => {
@@ -112,11 +114,13 @@ function App() {
 
   return (
     <div className="flex h-screen overflow-hidden bg-[#F8FAFC]">
-      {/* Sidebar - Only 3 views: New Scan, Reports, Settings */}
+      {/* Collapsible Sidebar - Only 3 views: New Scan, Reports, Settings */}
       <Sidebar
         currentView={currentView}
         onNavigate={handleNavigate}
         activeScanId={activeScanId}
+        isOpen={isNavOpen}
+        onClose={() => setIsNavOpen(false)}
       />
 
       {/* Main Content Area */}
@@ -126,11 +130,15 @@ function App() {
           onNavigate={handleNavigate}
           user={currentUser}
           onLogout={handleLogout}
+          isNavOpen={isNavOpen}
+          onToggleNav={() => setIsNavOpen((open) => !open)}
+          uiZoom={uiZoom}
+          onZoomChange={setUiZoom}
         />
 
         {/* Scrollable Page Content */}
         <main className="flex-1 overflow-y-auto">
-          {renderContent()}
+          <div style={{ zoom: uiZoom / 100 }}>{renderContent()}</div>
         </main>
       </div>
     </div>

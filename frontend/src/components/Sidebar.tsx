@@ -5,15 +5,24 @@ import {
   FileText,
   Settings,
   ShieldCheck,
+  PanelLeftClose,
 } from 'lucide-react';
 
 interface Props {
   currentView: string;
   onNavigate: (view: string) => void;
   activeScanId?: string | null;
+  isOpen?: boolean;
+  onClose?: () => void;
 }
 
-export const Sidebar: React.FC<Props> = ({ currentView, onNavigate, activeScanId }) => {
+export const Sidebar: React.FC<Props> = ({
+  currentView,
+  onNavigate,
+  activeScanId,
+  isOpen = true,
+  onClose,
+}) => {
   const navItems = [
     { id: 'new-scan', label: 'New Scan', icon: PlayCircle, badge: 'Pipeline' },
     { id: 'reports', label: 'Reports', icon: FileText },
@@ -21,18 +30,35 @@ export const Sidebar: React.FC<Props> = ({ currentView, onNavigate, activeScanId
   ];
 
   return (
-    <aside className="w-64 bg-white border-r border-slate-200 flex flex-col h-screen sticky top-0 select-none z-20">
+    <aside
+      className={`bg-white flex flex-col h-screen sticky top-0 select-none z-20 transition-all duration-200 overflow-hidden shrink-0 ${
+        isOpen ? 'w-64 border-r border-slate-200' : 'w-0 border-r-0'
+      }`}
+    >
       {/* Brand Logo & Name */}
-      <div className="p-5 border-b border-slate-100 flex items-center gap-3">
-        <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-sm shadow-blue-200">
-          <ShieldAlert className="w-5 h-5" />
+      <div className="p-5 border-b border-slate-100 flex items-center justify-between gap-2 min-w-[16rem]">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-sm shadow-blue-200 shrink-0">
+            <ShieldAlert className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-base font-bold text-slate-900 tracking-tight leading-tight truncate">
+              AI Code Review
+            </h1>
+            <p className="text-xs text-slate-500 font-medium truncate">Security QA Platform</p>
+          </div>
         </div>
-        <div>
-          <h1 className="text-base font-bold text-slate-900 tracking-tight leading-tight">
-            AI Code Review
-          </h1>
-          <p className="text-xs text-slate-500 font-medium">Security QA Platform</p>
-        </div>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+            title="Close navigation"
+            aria-label="Close navigation"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Navigation List - Only New Scan, Reports, Settings */}

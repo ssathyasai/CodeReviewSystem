@@ -1,5 +1,5 @@
 import React from 'react';
-import { LogOut, PlayCircle } from 'lucide-react';
+import { LogOut, PanelLeftClose, PanelLeftOpen, PlayCircle, ZoomIn, ZoomOut } from 'lucide-react';
 import type { UserAccount } from '../types';
 
 interface Props {
@@ -7,6 +7,10 @@ interface Props {
   onNavigate: (view: string) => void;
   user: UserAccount;
   onLogout: () => void;
+  isNavOpen: boolean;
+  onToggleNav: () => void;
+  uiZoom: number;
+  onZoomChange: (zoom: number) => void;
 }
 
 const getInitials = (name: string): string => {
@@ -16,8 +20,16 @@ const getInitials = (name: string): string => {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 };
 
-export const TopNav: React.FC<Props> = ({ currentView, onNavigate, user, onLogout }) => {
-
+export const TopNav: React.FC<Props> = ({
+  currentView,
+  onNavigate,
+  user,
+  onLogout,
+  isNavOpen,
+  onToggleNav,
+  uiZoom,
+  onZoomChange,
+}) => {
   const getPageTitle = (view: string) => {
     const titles: Record<string, { title: string; subtitle: string }> = {
       'new-scan': { title: 'New Security Scan', subtitle: 'Submit a project via ZIP archive or GitHub repository.' },
@@ -30,18 +42,63 @@ export const TopNav: React.FC<Props> = ({ currentView, onNavigate, user, onLogou
   const currentInfo = getPageTitle(currentView);
 
   return (
-    <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between sticky top-0 z-10">
-      {/* Title & Breadcrumbs */}
-      <div>
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">AI Code Review</span>
-          <span className="text-slate-300">/</span>
-          <h2 className="text-base font-bold text-slate-900">{currentInfo.title}</h2>
+    <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between sticky top-0 z-10 gap-3">
+      {/* Navigation Toggle + Title & Breadcrumbs */}
+      <div className="flex items-center gap-3 min-w-0">
+        <button
+          type="button"
+          onClick={onToggleNav}
+          className="p-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer shrink-0"
+          title={isNavOpen ? 'Close navigation' : 'Open navigation'}
+          aria-label={isNavOpen ? 'Close navigation' : 'Open navigation'}
+        >
+          {isNavOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+        </button>
+
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="hidden sm:inline text-xs font-semibold text-slate-400 uppercase tracking-wider">
+            AI Code Review
+          </span>
+          <span className="hidden sm:inline text-slate-300">/</span>
+          <h2 className="text-base font-bold text-slate-900 truncate">{currentInfo.title}</h2>
         </div>
       </div>
 
       {/* Action Controls */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2.5 shrink-0">
+        {/* Global Workspace Zoom */}
+        <div
+          className="hidden md:flex items-center gap-1 px-2 py-1 rounded-xl border border-slate-200 bg-slate-50"
+          title="Adjust workspace zoom"
+        >
+          <button
+            type="button"
+            onClick={() => onZoomChange(Math.max(85, uiZoom - 5))}
+            className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white transition-colors cursor-pointer"
+            title="Zoom out"
+            aria-label="Zoom out"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onZoomChange(105)}
+            className="px-1.5 text-[11px] font-bold font-mono text-slate-700 hover:text-blue-600 cursor-pointer"
+            title="Reset zoom"
+          >
+            {uiZoom}%
+          </button>
+          <button
+            type="button"
+            onClick={() => onZoomChange(Math.min(135, uiZoom + 5))}
+            className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white transition-colors cursor-pointer"
+            title="Zoom in"
+            aria-label="Zoom in"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
         {/* New Scan Button */}
         {currentView !== 'new-scan' && (
           <button

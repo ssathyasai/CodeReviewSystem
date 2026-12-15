@@ -65,7 +65,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
   const [findings, setFindings] = useState<Finding[]>([]);
   const [aiReviews, setAiReviews] = useState<AiReviewSummary | null>(null);
   const [directoryInfo, setDirectoryInfo] = useState<ScanDirectoryInfo | null>(null);
-  const [activeResultsTab, setActiveResultsTab] = useState<'findings' | 'remediation' | 'directory'>('findings');
+  const [activeResultsTab, setActiveResultsTab] = useState<'findings' | 'remediation' | 'directory'>('directory');
   const [loadingResults, setLoadingResults] = useState(false);
   const [severityFilter, setSeverityFilter] = useState<string>('ALL');
   const [domainFilter, setDomainFilter] = useState<'ALL' | 'CODE_QUALITY' | 'SAST' | 'DAST' | 'GOVERNANCE'>('ALL');
@@ -414,7 +414,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
   // =========================================================================
   if (phase === 'results' && scan) {
     return (
-      <div className="p-6 md:p-8 max-w-6xl mx-auto space-y-6">
+      <div className="p-6 md:p-8 max-w-[1440px] mx-auto space-y-6">
         {/* Top Header & Quick Actions */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-2xs space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -704,6 +704,19 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
         <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto">
           <button
             type="button"
+            onClick={() => setActiveResultsTab('directory')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-all cursor-pointer shrink-0 ${
+              activeResultsTab === 'directory'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'bg-white hover:bg-slate-50 text-slate-700 border border-slate-200'
+            }`}
+          >
+            <Folder className="w-4 h-4" />
+            <span>IDE Repo Explorer ({directoryInfo?.total_files || scan.summary?.files_analyzed || 0} Files)</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setActiveResultsTab('findings');
               setDomainFilter('ALL');
@@ -715,7 +728,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
             }`}
           >
             <ShieldAlert className="w-4 h-4" />
-            <span>Security & Quality Audit ({findings.length})</span>
+            <span>Security &amp; Quality Audit ({findings.length})</span>
           </button>
 
           <button
@@ -728,20 +741,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
             }`}
           >
             <Zap className="w-4 h-4 text-amber-300" />
-            <span>⚡ Production Fixes & Unified Diffs ({aiReviews?.recommendations?.length || scan.summary?.total_findings || 0})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveResultsTab('directory')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-all cursor-pointer shrink-0 ${
-              activeResultsTab === 'directory'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'bg-white hover:bg-slate-50 text-slate-700 border border-slate-200'
-            }`}
-          >
-            <Folder className="w-4 h-4" />
-            <span>Repository File Explorer ({directoryInfo?.total_files || scan.summary?.files_analyzed || 0} Files)</span>
+            <span>⚡ Production Fixes &amp; Unified Diffs ({aiReviews?.recommendations?.length || scan.summary?.total_findings || 0})</span>
           </button>
         </div>
 
@@ -1105,26 +1105,15 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
         )}
 
         {/* =========================================================================
-            TAB 3: REPOSITORY FILE EXPLORER
+            TAB 3: ANTIGRAVITY IDE REPOSITORY FILE EXPLORER
             ========================================================================= */}
         {activeResultsTab === 'directory' && (
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-2xs space-y-4">
-            <div>
-              <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Folder className="w-4 h-4 text-blue-600" />
-                Scanned Repository File Hierarchy
-              </h4>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Inspect workspace directories, file sizes, lines of code, and localized issue markers.
-              </p>
-            </div>
-            <DirectoryTreeExplorer
-              scanId={scan.id}
-              directoryInfo={directoryInfo}
-              findings={findings}
-              aiReviews={aiReviews}
-            />
-          </div>
+          <DirectoryTreeExplorer
+            scanId={scan.id}
+            directoryInfo={directoryInfo}
+            findings={findings}
+            aiReviews={aiReviews}
+          />
         )}
       </div>
     );
