@@ -75,8 +75,18 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
   const [isRemediating, setIsRemediating] = useState(false);
   const [remediationSuccessMsg, setRemediationSuccessMsg] = useState('');
 
-  // Sync with prop
+  const onScanChangeRef = useRef(onScanChange);
   useEffect(() => {
+    onScanChangeRef.current = onScanChange;
+  }, [onScanChange]);
+
+  const prevActiveScanIdRef = useRef<string | null | undefined>(activeScanId);
+
+  // Sync with external activeScanId changes (e.g. selecting a scan from Reports)
+  useEffect(() => {
+    const prev = prevActiveScanIdRef.current;
+    prevActiveScanIdRef.current = activeScanId;
+
     if (activeScanId && activeScanId !== currentScanId) {
       setScan(null);
       setFindings([]);
@@ -88,7 +98,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
       setCurrentStage('Loading scan results...');
       setCurrentScanId(activeScanId);
       setPhase('running');
-    } else if (!activeScanId && currentScanId) {
+    } else if (prev && !activeScanId && currentScanId) {
       setCurrentScanId(null);
       setScan(null);
       setFindings([]);
@@ -130,7 +140,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
         setErrorMsg(scanData.error_message || scanData.current_stage || 'Scan did not complete.');
         setCurrentScanId(null);
         setScan(null);
-        if (onScanChange) onScanChange(null);
+        onScanChangeRef.current?.(null);
         setPhase('input');
       } else {
         setPhase('running');
@@ -142,11 +152,11 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
         setErrorMsg(err?.response?.data?.detail || 'Scan not found or inaccessible.');
         setCurrentScanId(null);
         setScan(null);
-        if (onScanChange) onScanChange(null);
+        onScanChangeRef.current?.(null);
         setPhase('input');
       }
     }
-  }, [onScanChange]);
+  }, []);
 
   // Initial fetch when scan ID changes
   useEffect(() => {
@@ -246,7 +256,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
 
       if (createdScanId) {
         setCurrentScanId(createdScanId);
-        if (onScanChange) onScanChange(createdScanId);
+        onScanChangeRef.current?.(createdScanId);
       }
     } catch (err: any) {
       console.error('Pipeline start error:', err);
@@ -296,7 +306,7 @@ export const NewScanView: React.FC<Props> = ({ activeScanId, onScanChange }) => 
     setDirectoryInfo(null);
     setRemediationSuccessMsg('');
     setErrorMsg('');
-    if (onScanChange) onScanChange(null);
+    onScanChangeRef.current?.(null);
   };
 
   // Map AI review to finding

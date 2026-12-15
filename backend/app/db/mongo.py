@@ -173,16 +173,35 @@ class LocalCollectionFallback:
             query = query or {}
             return sum(1 for d in self._docs if self._match(d, query))
 
+    def _apply_update_ops(self, doc: Dict[str, Any], update: Dict[str, Any]) -> None:
+        if "$set" in update:
+            for k, v in update["$set"].items():
+                if "." in k:
+                    parts = k.split(".")
+                    target = doc
+                    for part in parts[:-1]:
+                        if not isinstance(target.get(part), dict):
+                            target[part] = {}
+                        target = target[part]
+                    target[parts[-1]] = v
+                else:
+                    doc[k] = v
+        if "$inc" in update:
+            for k, v in update["$inc"].items():
+                doc[k] = doc.get(k, 0) + v
+        if "$push" in update:
+            for k, v in update["$push"].items():
+                existing = doc.get(k)
+                if not isinstance(existing, list):
+                    existing = []
+                    doc[k] = existing
+                existing.append(v)
+
     def update_one(self, query: Dict[str, Any], update: Dict[str, Any]):
         with self._lock:
             for i, doc in enumerate(self._docs):
                 if self._match(doc, query):
-                    if "$set" in update:
-                        for k, v in update["$set"].items():
-                            self._docs[i][k] = v
-                    if "$inc" in update:
-                        for k, v in update["$inc"].items():
-                            self._docs[i][k] = self._docs[i].get(k, 0) + v
+                    self._apply_update_ops(self._docs[i], update)
                     self._save()
                     class UpdateResult:
                         modified_count = 1
@@ -196,12 +215,7 @@ class LocalCollectionFallback:
             count = 0
             for i, doc in enumerate(self._docs):
                 if self._match(doc, query):
-                    if "$set" in update:
-                        for k, v in update["$set"].items():
-                            self._docs[i][k] = v
-                    if "$inc" in update:
-                        for k, v in update["$inc"].items():
-                            self._docs[i][k] = self._docs[i].get(k, 0) + v
+                    self._apply_update_ops(self._docs[i], update)
                     count += 1
             if count > 0:
                 self._save()
@@ -280,6 +294,12 @@ class Database:
             logger.info("Successfully connected to MongoDB!")
             self._init_indexes()
         except (ConnectionFailure, ServerSelectionTimeoutError, Exception) as e:
+            if self.client is not None:
+                try:
+                    self.client.close()
+                except Exception:
+                    pass
+                self.client = None
             logger.warning(f"MongoDB not reachable ({e}). Initializing high-performance local document store fallback.")
             self.is_connected = True
             self.use_fallback = True

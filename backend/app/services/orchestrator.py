@@ -212,14 +212,17 @@ class ScanOrchestrator:
             # STAGE 7: Generate Unified Reports (JSON & PDF)
             # -------------------------------------------------------------
             current_scan_obj = Scan(**{**scan_doc, "summary": summary, "languages": languages, "status": ScanStatusEnum.COMPLETED.value})
-            await asyncio.to_thread(
-                ReportGenerator.generate_pdf_report,
-                current_scan_obj,
-                all_findings,
-                dast_result,
-                ai_review,
-                gov_risks,
-            )
+            try:
+                await asyncio.to_thread(
+                    ReportGenerator.generate_pdf_report,
+                    current_scan_obj,
+                    all_findings,
+                    dast_result,
+                    ai_review,
+                    gov_risks,
+                )
+            except Exception as pdf_err:
+                logger.warning(f"PDF pre-generation skipped for {scan_id}: {pdf_err}")
 
             # Finalize Scan Record
             total_duration = round(time.time() - start_time, 2)

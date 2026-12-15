@@ -3,6 +3,7 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from xml.sax.saxutils import escape as xml_escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
@@ -147,8 +148,10 @@ class ReportGenerator:
         story = []
 
         # 1. Header Banner
-        story.append(Paragraph("AI Code Review & Security Quality Assurance System", title_style))
-        story.append(Paragraph(f"Executive Security Audit Report &bull; Project: <b>{scan.project_name}</b> &bull; Scan ID: <code>{scan.id}</code>", subtitle_style))
+        safe_project = xml_escape(str(scan.project_name or ""))
+        safe_scan_id = xml_escape(str(scan.id or ""))
+        story.append(Paragraph("AI Code Review &amp; Security Quality Assurance System", title_style))
+        story.append(Paragraph(f"Executive Security Audit Report &bull; Project: <b>{safe_project}</b> &bull; Scan ID: <code>{safe_scan_id}</code>", subtitle_style))
         story.append(Paragraph(f"Generated on: {datetime.now(timezone.utc).strftime('%B %d, %Y - %H:%M:%S UTC')}", subtitle_style))
         story.append(Spacer(1, 10))
         story.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#2563EB"), spaceAfter=14))
@@ -156,7 +159,7 @@ class ReportGenerator:
         # 2. Executive Summary Box
         story.append(Paragraph("Executive Summary", h2_style))
         summary_text = (
-            f"An end-to-end security assessment was performed for <b>{scan.project_name}</b>. "
+            f"An end-to-end security assessment was performed for <b>{safe_project}</b>. "
             f"The assessment evaluated static code security (SAST), secret exposures, dependency vulnerabilities, "
             f"dynamic application security (DAST), and LLM Governance risks. "
             f"A total of <b>{len(findings)}</b> findings were identified. "
@@ -216,7 +219,7 @@ class ReportGenerator:
             story.append(Spacer(1, 14))
 
         # 5. Top Vulnerabilities Table
-        story.append(Paragraph("Key Security Findings & Vulnerabilities", h2_style))
+        story.append(Paragraph("Key Security Findings &amp; Vulnerabilities", h2_style))
         if findings:
             find_data = [["Severity", "Vulnerability Title", "Scanner", "Location", "CWE"]]
             for f in findings[:20]:  # Up to top 20
@@ -224,9 +227,9 @@ class ReportGenerator:
                 cwe_str = ", ".join(f.cwe_ids[:2]) if f.cwe_ids else "N/A"
                 find_data.append([
                     f.severity,
-                    Paragraph(f"<b>{f.title[:50]}</b>", body_style),
+                    Paragraph(f"<b>{xml_escape(f.title[:50])}</b>", body_style),
                     f.scanner.split()[0],
-                    Paragraph(f"<code>{loc[:35]}</code>", code_style),
+                    Paragraph(f"<code>{xml_escape(loc[:35])}</code>", code_style),
                     cwe_str
                 ])
 
@@ -252,7 +255,7 @@ class ReportGenerator:
         if dast_results and dast_results.is_authorized:
             story.append(Paragraph("DAST Dynamic Security Analysis", h2_style))
             dast_summary = (
-                f"Target URL: <code>{dast_results.target_url}</code> &bull; Status: <b>{dast_results.status}</b> &bull; "
+                f"Target URL: <code>{xml_escape(str(dast_results.target_url))}</code> &bull; Status: <b>{xml_escape(str(dast_results.status))}</b> &bull; "
                 f"Endpoints Spidered: <b>{dast_results.spider_endpoints_found}</b> &bull; Total DAST Alerts: <b>{dast_results.total_alerts}</b>"
             )
             story.append(Paragraph(dast_summary, body_style))
@@ -260,17 +263,21 @@ class ReportGenerator:
 
         # 7. AI Code Review Recommendations Section
         if ai_review and ai_review.recommendations:
-            story.append(Paragraph("AI-Assisted Remediation & Code Recommendations", h2_style))
-            story.append(Paragraph(f"Overall Code Quality Grade: <b>{ai_review.overall_code_quality_grade}</b> &bull; Total AI Recommendations: <b>{ai_review.total_recommendations}</b>", body_style))
+            story.append(Paragraph("AI-Assisted Remediation &amp; Code Recommendations", h2_style))
+            story.append(Paragraph(f"Overall Code Quality Grade: <b>{xml_escape(str(ai_review.overall_code_quality_grade))}</b> &bull; Total AI Recommendations: <b>{ai_review.total_recommendations}</b>", body_style))
             story.append(Spacer(1, 6))
             
             for rec in ai_review.recommendations[:5]:
+                safe_title = xml_escape(str(rec.title or ""))
+                safe_path = xml_escape(str(rec.file_path or ""))
+                safe_expl = xml_escape(str(rec.explanation_simple or ""))
                 rec_block = [
-                    Paragraph(f"<b>Issue:</b> {rec.title} ({rec.file_path}:{rec.line_number})", body_style),
-                    Paragraph(f"<b>Explanation:</b> {rec.explanation_simple}", body_style),
+                    Paragraph(f"<b>Issue:</b> {safe_title} ({safe_path}:{rec.line_number})", body_style),
+                    Paragraph(f"<b>Explanation:</b> {safe_expl}", body_style),
                 ]
-                if rec.patch:
-                    rec_block.append(Paragraph(f"<b>Suggested Patch:</b><br/><code>{rec.patch.suggested_code.replace(chr(10), '<br/>')}</code>", code_style))
+                if rec.patch and rec.patch.suggested_code:
+                    safe_patch = xml_escape(str(rec.patch.suggested_code)).replace("\n", "<br/>")
+                    rec_block.append(Paragraph(f"<b>Suggested Patch:</b><br/><code>{safe_patch}</code>", code_style))
                 rec_block.append(Spacer(1, 6))
                 story.append(KeepTogether(rec_block))
 

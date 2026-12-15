@@ -82,7 +82,10 @@ if frontend_dist.is_dir() and (frontend_dist / "index.html").is_file():
         target_file = frontend_dist / full_path
         if full_path and target_file.is_file():
             return FileResponse(target_file)
-        return FileResponse(frontend_dist / "index.html")
+        return FileResponse(
+            frontend_dist / "index.html",
+            headers={"Cache-Control": "no-store"},
+        )
 else:
     @app.get("/", tags=["Root"])
     async def root():
