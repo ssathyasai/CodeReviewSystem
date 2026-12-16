@@ -2,6 +2,13 @@ import type { Finding } from '../types';
 
 export type ModuleCategory = 'Code Quality' | 'SAST' | 'DAST' | 'LLM Governance';
 
+export function normalizeWorkspacePath(path?: string | null): string {
+  return (path || '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '');
+}
+
 export function getFindingModule(finding: Finding): ModuleCategory {
   const rule = (finding.rule_id || '').toUpperCase();
   const cat = (finding.category || '').toLowerCase();

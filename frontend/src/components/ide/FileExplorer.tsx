@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -9,14 +9,17 @@ import {
   FileText,
   FileArchive,
   Search,
+  PanelLeftClose,
 } from 'lucide-react';
 import type { FileNode, Finding } from '../../types';
+import { normalizeWorkspacePath } from '../../utils/findingHelpers';
 
 interface Props {
   tree: FileNode | null;
   findings: Finding[];
   selectedFilePath: string;
   onSelectFile: (filePath: string) => void;
+  onCollapseExplorer?: () => void;
   emptyMessage?: string;
 }
 
@@ -26,10 +29,6 @@ interface ScopedCounts {
   high: number;
   medium: number;
   low: number;
-}
-
-function normalizePath(p?: string): string {
-  return (p || '').replace(/\\/g, '/').replace(/^\//, '');
 }
 
 function getFileLanguageTag(name: string): { label: string; colorClass: string } {
@@ -48,17 +47,45 @@ export const FileExplorer: React.FC<Props> = ({
   findings,
   selectedFilePath,
   onSelectFile,
+  onCollapseExplorer,
   emptyMessage = 'No files match the current view filter.',
 }) => {
   const [search, setSearch] = useState('');
   const [affectedOnly, setAffectedOnly] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const selectedFileBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  // Automatically expand all parent directories of selectedFilePath and keep it scrolled into view
+  useEffect(() => {
+    const norm = normalizeWorkspacePath(selectedFilePath);
+    if (!norm) return;
+    const parts = norm.split('/').filter(Boolean);
+    if (parts.length > 1) {
+      setExpandedDirs((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        let prefix = '';
+        for (let i = 0; i < parts.length - 1; i += 1) {
+          prefix = prefix ? `${prefix}/${parts[i]}` : parts[i];
+          if (next[prefix] === false || next[prefix] === undefined) {
+            next[prefix] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    const timer = window.setTimeout(() => {
+      selectedFileBtnRef.current?.scrollIntoView({ block: 'nearest' });
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [selectedFilePath]);
 
   // Compute scoped per-file findings counts based on the current workspace's findings list
   const countsByFile = useMemo(() => {
     const map = new Map<string, ScopedCounts>();
     for (const f of findings) {
-      const fp = normalizePath(f.file_path);
+      const fp = normalizeWorkspacePath(f.file_path);
       if (!fp) continue;
       const cur = map.get(fp) || { total: 0, critical: 0, high: 0, medium: 0, low: 0 };
       cur.total += 1;
@@ -77,7 +104,7 @@ export const FileExplorer: React.FC<Props> = ({
     const map = new Map<string, ScopedCounts>();
     const compute = (node: FileNode): ScopedCounts => {
       if (node.type === 'file') {
-        return countsByFile.get(normalizePath(node.path)) || {
+        return countsByFile.get(normalizeWorkspacePath(node.path)) || {
           total: 0,
           critical: 0,
           high: 0,
@@ -94,7 +121,7 @@ export const FileExplorer: React.FC<Props> = ({
         sum.medium += sub.medium;
         sum.low += sub.low;
       }
-      map.set(node.path || '', sum);
+      map.set(normalizeWorkspacePath(node.path || ''), sum);
       return sum;
     };
     if (tree) compute(tree);
@@ -105,7 +132,7 @@ export const FileExplorer: React.FC<Props> = ({
 
   const nodeMatchesFilter = (node: FileNode): boolean => {
     if (node.type === 'file') {
-      const cnt = countsByFile.get(normalizePath(node.path))?.total || 0;
+      const cnt = countsByFile.get(normalizeWorkspacePath(node.path))?.total || 0;
       if (affectedOnly && cnt === 0) return false;
       if (q && !node.path.toLowerCase().includes(q) && !node.name.toLowerCase().includes(q)) {
         return false;
@@ -141,15 +168,16 @@ export const FileExplorer: React.FC<Props> = ({
     if (!nodeMatchesFilter(node)) return null;
 
     if (node.type === 'directory') {
-      const isExpanded = q ? true : expandedDirs[node.path] !== false;
-      const agg = folderAggCounts.get(node.path || '');
+      const normDir = normalizeWorkspacePath(node.path);
+      const isExpanded = q ? true : expandedDirs[normDir] !== false;
+      const agg = folderAggCounts.get(normDir);
       return (
         <div key={`dir-${node.path || node.name}`}>
           <button
             type="button"
-            onClick={() => setExpandedDirs((prev) => ({ ...prev, [node.path]: !isExpanded }))}
+            onClick={() => setExpandedDirs((prev) => ({ ...prev, [normDir]: !isExpanded }))}
             style={{ paddingLeft: `${8 + depth * 12}px` }}
-            className="w-full flex items-center gap-1.5 py-1.5 pr-2 text-left text-[13px] text-[#0F172A] hover:bg-slate-200/60 cursor-pointer"
+            className="w-full flex items-center gap-1.5 py-1 pr-2 text-left text-[13px] text-[#0F172A] hover:bg-slate-200/60 cursor-pointer"
           >
             {isExpanded ? (
               <ChevronDown className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
@@ -173,15 +201,16 @@ export const FileExplorer: React.FC<Props> = ({
       );
     }
 
-    const normNode = normalizePath(node.path);
-    const active = normalizePath(selectedFilePath) === normNode;
+    const normNode = normalizeWorkspacePath(node.path);
+    const active = normalizeWorkspacePath(selectedFilePath) === normNode;
     const cnt = countsByFile.get(normNode);
 
     return (
       <button
         key={`file-${node.path}`}
+        ref={active ? selectedFileBtnRef : undefined}
         type="button"
-        onClick={() => onSelectFile(node.path)}
+        onClick={() => onSelectFile(normNode)}
         style={{ paddingLeft: `${22 + depth * 12}px` }}
         title={
           node.skip_reason
@@ -190,7 +219,7 @@ export const FileExplorer: React.FC<Props> = ({
             ? `Failed: ${node.error_detail}`
             : node.path
         }
-        className={`w-full flex items-center gap-1.5 py-1.5 pr-2 text-left text-[13px] cursor-pointer transition-colors ${
+        className={`w-full flex items-center gap-1.5 py-1 pr-2 text-left text-[13px] cursor-pointer transition-colors ${
           active
             ? 'bg-blue-50 text-[#2563EB] font-semibold border-l-2 border-[#2563EB]'
             : 'text-[#0F172A] hover:bg-slate-200/50'
@@ -223,7 +252,23 @@ export const FileExplorer: React.FC<Props> = ({
   return (
     <div className="h-full flex flex-col bg-[#F8FAFC] select-none">
       {/* Explorer Header + Filter Controls */}
-      <div className="p-2.5 border-b border-[#E2E8F0] bg-white space-y-2 shrink-0">
+      <div className="p-2 border-b border-[#E2E8F0] bg-white space-y-1.5 shrink-0">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] px-0.5">
+            Files
+          </span>
+          {onCollapseExplorer && (
+            <button
+              type="button"
+              onClick={onCollapseExplorer}
+              className="hidden md:inline-flex p-0.5 rounded text-[#64748B] hover:text-[#0F172A] hover:bg-slate-100 cursor-pointer"
+              title="Collapse File Explorer"
+              aria-label="Collapse File Explorer"
+            >
+              <PanelLeftClose className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2" />
           <input
@@ -232,7 +277,7 @@ export const FileExplorer: React.FC<Props> = ({
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search files..."
             aria-label="Search repository files"
-            className="w-full pl-8 pr-2.5 py-1.5 text-[13px] bg-[#F8FAFC] border border-[#E2E8F0] rounded text-[#0F172A] placeholder-[#64748B] focus:outline-none focus:border-[#2563EB]"
+            className="w-full pl-8 pr-2.5 py-1 text-[12.5px] bg-[#F8FAFC] border border-[#E2E8F0] rounded text-[#0F172A] placeholder-[#64748B] focus:outline-none focus:border-[#2563EB]"
           />
         </div>
 

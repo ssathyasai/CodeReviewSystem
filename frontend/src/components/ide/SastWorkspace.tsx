@@ -8,14 +8,15 @@ interface Props {
   findings: Finding[];
   aiReviews: AiReviewItem[];
   selectedFilePath: string;
+  selectedFindingId: string | null;
   openTabs: string[];
   onSelectFile: (path: string) => void;
+  onSelectFindingId: (findingId: string | null) => void;
   onCloseTab: (path: string) => void;
   fileContentCache: Record<string, FileContentCacheEntry>;
   onCacheFileContent: (path: string, entry: FileContentCacheEntry) => void;
   scrollPositionsRef: React.MutableRefObject<Record<string, number>>;
-  onApproveRec: (recId: string) => Promise<void>;
-  onApplyFix: (finding: Finding, rec?: AiReviewItem | null) => Promise<void>;
+  onApproveAndApply: (finding: Finding, rec?: AiReviewItem | null) => Promise<void>;
   onUpdateStatus: (findingId: string, status: FindingStatus) => Promise<void>;
   onSubmitFeedback: (findingId: string, reason: string) => Promise<void>;
   onRevalidate: (recId: string) => Promise<void>;

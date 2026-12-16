@@ -166,6 +166,7 @@ export interface Finding {
   confidence: string;
   language?: string;
   framework?: string;
+  detected_by?: string[];
   status: FindingStatus;
   is_false_positive: boolean;
   contextual_false_positive_likely?: boolean;

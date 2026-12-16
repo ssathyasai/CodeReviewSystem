@@ -26,6 +26,7 @@ import {
   formatDuration,
   formatTimestamp,
   getFindingModule,
+  normalizeWorkspacePath,
 } from '../../utils/findingHelpers';
 import { ModuleNavigation, type WorkspaceModuleId } from './ModuleNavigation';
 import {
@@ -36,6 +37,7 @@ import { SastWorkspace } from './SastWorkspace';
 import { DastWorkspace } from './DastWorkspace';
 import { GovernanceWorkspace } from './GovernanceWorkspace';
 import { VerificationPanel } from './VerificationPanel';
+import { OverviewTab } from '../results/OverviewTab';
 import { ResultsReportsTab } from '../results/ResultsReportsTab';
 
 interface Props {
@@ -46,10 +48,6 @@ interface Props {
   onRefreshData: () => Promise<void>;
   onNavigateView: (view: string, scanId?: string | null) => void;
   onRescanStarted: (newScanId: string) => void;
-}
-
-function normalizePath(p?: string): string {
-  return (p || '').replace(/\\/g, '/').replace(/^\//, '');
 }
 
 export const ResultsWorkspace: React.FC<Props> = ({
@@ -63,13 +61,18 @@ export const ResultsWorkspace: React.FC<Props> = ({
 }) => {
   const { showToast } = useToast();
 
-  // Default to Code Review & Quality immediately after scan completion
+  // Keep Code Quality as the default workspace immediately after scan completion
   const [activeModule, setActiveModule] = useState<WorkspaceModuleId>('code-review');
+  const [previousScan, setPreviousScan] = useState<Scan | null>(null);
   const [artifacts, setArtifacts] = useState<ScanArtifacts | null>(null);
   const [loadingArtifacts, setLoadingArtifacts] = useState(false);
 
-  // Preserved shared IDE state across module switches
+  // Preserved shared IDE selection state across module switches and async updates
   const [selectedFilePath, setSelectedFilePath] = useState<string>('');
+  const [selectedFindingIds, setSelectedFindingIds] = useState<{
+    'code-review': string | null;
+    sast: string | null;
+  }>({ 'code-review': null, sast: null });
   const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [fileContentCache, setFileContentCache] = useState<Record<string, FileContentCacheEntry>>({});
   const scrollPositionsRef = useRef<Record<string, number>>({});
@@ -84,9 +87,10 @@ export const ResultsWorkspace: React.FC<Props> = ({
   const exportRef = useRef<HTMLDivElement>(null);
   const downloadRef = useRef<HTMLDivElement>(null);
 
-  // Reset shared file cache only when switching to a completely different scan ID
+  // Reset shared file cache and selection only when switching to a different scan ID
   useEffect(() => {
     setSelectedFilePath('');
+    setSelectedFindingIds({ 'code-review': null, sast: null });
     setOpenTabs([]);
     setFileContentCache({});
     scrollPositionsRef.current = {};
@@ -116,14 +120,28 @@ export const ResultsWorkspace: React.FC<Props> = ({
     };
   }, []);
 
-  // Load artifact availability
+  // Load artifact availability & previous scan for Overview comparison
   useEffect(() => {
     let cancelled = false;
     setLoadingArtifacts(true);
-    ApiService.getScanArtifacts(scan.id)
-      .catch(() => null)
-      .then((art) => {
-        if (!cancelled && art) setArtifacts(art);
+    Promise.all([
+      ApiService.getScanArtifacts(scan.id).catch(() => null),
+      ApiService.listScans(undefined, 50).catch(() => ({ scans: [] })),
+    ])
+      .then(([art, listRes]) => {
+        if (cancelled) return;
+        if (art) setArtifacts(art);
+        const candidates = (listRes?.scans || []).filter(
+          (s: Scan) =>
+            s.id !== scan.id &&
+            (s.project_name === scan.project_name ||
+              (s.source_identifier && s.source_identifier === scan.source_identifier)) &&
+            new Date(s.created_at).getTime() < new Date(scan.created_at).getTime()
+        );
+        candidates.sort(
+          (a: Scan, b: Scan) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+        );
+        setPreviousScan(candidates[0] || null);
       })
       .finally(() => {
         if (!cancelled) setLoadingArtifacts(false);
@@ -131,10 +149,10 @@ export const ResultsWorkspace: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [scan.id, scan.last_verification]);
+  }, [scan.id, scan.project_name, scan.source_identifier, scan.created_at, scan.last_verification]);
 
   const handleSelectFile = useCallback((path: string) => {
-    const norm = normalizePath(path);
+    const norm = normalizeWorkspacePath(path);
     if (!norm) return;
     setSelectedFilePath(norm);
     setOpenTabs((prev) => (prev.includes(norm) ? prev : [...prev, norm]));
@@ -142,7 +160,7 @@ export const ResultsWorkspace: React.FC<Props> = ({
 
   const handleCloseTab = useCallback(
     (path: string) => {
-      const norm = normalizePath(path);
+      const norm = normalizeWorkspacePath(path);
       setOpenTabs((prev) => {
         const next = prev.filter((p) => p !== norm);
         if (selectedFilePath === norm) {
@@ -155,7 +173,7 @@ export const ResultsWorkspace: React.FC<Props> = ({
   );
 
   const handleCacheFileContent = useCallback((path: string, entry: FileContentCacheEntry) => {
-    const norm = normalizePath(path);
+    const norm = normalizeWorkspacePath(path);
     if (!norm) return;
     setFileContentCache((prev) => ({ ...prev, [norm]: entry }));
   }, []);
@@ -190,19 +208,6 @@ export const ResultsWorkspace: React.FC<Props> = ({
     }
   };
 
-  const handleApproveRec = async (recId: string) => {
-    setActionError('');
-    try {
-      await ApiService.applyReviewAction(scan.id, recId, 'APPROVE', undefined, 'HELPFUL');
-      await onRefreshData();
-      showToast('success', 'Patch approved', 'Ready to apply in isolated workspace.');
-    } catch (err: any) {
-      const msg = err.response?.data?.detail || err.message || 'Failed to approve recommendation.';
-      setActionError(msg);
-      showToast('error', 'Approval failed', msg);
-    }
-  };
-
   const handleRevalidateRec = async (recId: string) => {
     setActionError('');
     try {
@@ -220,9 +225,13 @@ export const ResultsWorkspace: React.FC<Props> = ({
     }
   };
 
-  const handleApplySingleFix = async (finding: Finding, rec?: AiReviewItem | null) => {
-    if (!rec) {
-      showToast('warning', 'Manual review required', 'No validated automated patch is attached to this finding.');
+  const handleApproveAndApplyFix = async (finding: Finding, rec?: AiReviewItem | null) => {
+    if (!rec || rec.validation_status !== 'VALIDATED' || (!rec.patch?.suggested_code && !rec.patch?.allow_deletion)) {
+      showToast(
+        'warning',
+        'Validation required',
+        'Only patches with VALIDATED status can be explicitly approved and applied.'
+      );
       return;
     }
     setActionError('');
@@ -233,8 +242,7 @@ export const ResultsWorkspace: React.FC<Props> = ({
       const res = await ApiService.remediateScan(scan.id, { recommendation_ids: [rec.id] });
       const art = await ApiService.getScanArtifacts(scan.id).catch(() => null);
       if (art) setArtifacts(art);
-      // Invalidate cached source for this file so editor reflects modified workspace state if applicable
-      const norm = normalizePath(finding.file_path || rec.file_path);
+      const norm = normalizeWorkspacePath(finding.file_path || rec.file_path);
       if (norm) {
         setFileContentCache((prev) => {
           const next = { ...prev };
@@ -314,11 +322,13 @@ export const ResultsWorkspace: React.FC<Props> = ({
     [findings]
   );
 
+  // Ordered Navigation: Overview, Code Quality, SAST, DAST, LLM Governance, Verification, Reports
   const navItems = useMemo(
     () => [
+      { id: 'overview' as WorkspaceModuleId, label: 'Overview' },
       {
         id: 'code-review' as WorkspaceModuleId,
-        label: 'Code Review & Quality',
+        label: 'Code Quality',
         count: moduleCounts['Code Quality'],
       },
       { id: 'sast' as WorkspaceModuleId, label: 'SAST', count: moduleCounts.SAST },
@@ -350,6 +360,24 @@ export const ResultsWorkspace: React.FC<Props> = ({
     activeModule === 'sast' ||
     activeModule === 'dast' ||
     activeModule === 'governance';
+
+  const handleOverviewSelectFinding = (finding: Finding) => {
+    const mod = getFindingModule(finding);
+    if (finding.file_path) {
+      handleSelectFile(finding.file_path);
+    }
+    if (mod === 'SAST') {
+      setSelectedFindingIds((prev) => ({ ...prev, sast: finding.id }));
+      setActiveModule('sast');
+    } else if (mod === 'DAST') {
+      setActiveModule('dast');
+    } else if (mod === 'LLM Governance') {
+      setActiveModule('governance');
+    } else {
+      setSelectedFindingIds((prev) => ({ ...prev, 'code-review': finding.id }));
+      setActiveModule('code-review');
+    }
+  };
 
   return (
     <div className="flex-1 flex flex-col min-h-0 w-full bg-[#F8FAFC]">
@@ -564,7 +592,7 @@ export const ResultsWorkspace: React.FC<Props> = ({
         </div>
       </header>
 
-      {/* MODULE NAVIGATION (7 ITEMS) */}
+      {/* MODULE NAVIGATION (Overview, Code Quality, SAST, DAST, LLM Governance, Verification, Reports) */}
       <ModuleNavigation
         activeModule={activeModule}
         items={navItems}
@@ -598,14 +626,17 @@ export const ResultsWorkspace: React.FC<Props> = ({
               findings={findings}
               aiReviews={recommendations}
               selectedFilePath={selectedFilePath}
+              selectedFindingId={selectedFindingIds['code-review']}
               openTabs={openTabs}
               onSelectFile={handleSelectFile}
+              onSelectFindingId={(id) =>
+                setSelectedFindingIds((prev) => ({ ...prev, 'code-review': id }))
+              }
               onCloseTab={handleCloseTab}
               fileContentCache={fileContentCache}
               onCacheFileContent={handleCacheFileContent}
               scrollPositionsRef={scrollPositionsRef}
-              onApproveRec={handleApproveRec}
-              onApplyFix={handleApplySingleFix}
+              onApproveAndApply={handleApproveAndApplyFix}
               onUpdateStatus={handleUpdateFindingStatus}
               onSubmitFeedback={handleSubmitFeedback}
               onRevalidate={handleRevalidateRec}
@@ -619,14 +650,17 @@ export const ResultsWorkspace: React.FC<Props> = ({
               findings={findings}
               aiReviews={recommendations}
               selectedFilePath={selectedFilePath}
+              selectedFindingId={selectedFindingIds.sast}
               openTabs={openTabs}
               onSelectFile={handleSelectFile}
+              onSelectFindingId={(id) =>
+                setSelectedFindingIds((prev) => ({ ...prev, sast: id }))
+              }
               onCloseTab={handleCloseTab}
               fileContentCache={fileContentCache}
               onCacheFileContent={handleCacheFileContent}
               scrollPositionsRef={scrollPositionsRef}
-              onApproveRec={handleApproveRec}
-              onApplyFix={handleApplySingleFix}
+              onApproveAndApply={handleApproveAndApplyFix}
               onUpdateStatus={handleUpdateFindingStatus}
               onSubmitFeedback={handleSubmitFeedback}
               onRevalidate={handleRevalidateRec}
@@ -653,6 +687,17 @@ export const ResultsWorkspace: React.FC<Props> = ({
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto p-4 md:p-5">
+          {activeModule === 'overview' && (
+            <OverviewTab
+              scan={scan}
+              findings={findings}
+              directoryInfo={directoryInfo}
+              previousScan={previousScan}
+              onSelectFinding={handleOverviewSelectFinding}
+              onNavigateTab={setActiveModule}
+            />
+          )}
+
           {activeModule === 'verification' && (
             <VerificationPanel
               scan={scan}

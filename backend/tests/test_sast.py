@@ -105,3 +105,124 @@ def test_sast_ssrf_and_access_control(tmp_path):
     assert "SEC-IDOR-QUERY" in rule_ids
     assert "SEC-WEAK-RNG-AUTH" in rule_ids
     assert "SEC-DEFAULT-CREDENTIALS" in rule_ids
+
+
+def test_cross_analyzer_deduplication_and_documented_confidence():
+    from backend.app.models.finding import Finding, ScannerTypeEnum
+
+    # Bare Finding defaults to UNKNOWN confidence instead of fabricating HIGH
+    bare = Finding(
+        id="f-bare",
+        scan_id="s-dedup",
+        title="Custom Finding",
+        description="No confidence passed",
+        severity=SeverityEnum.LOW,
+        scanner=ScannerTypeEnum.MULTI_LANG_SAST,
+        rule_id="CUSTOM-NO-CONF",
+    )
+    assert bare.confidence == "UNKNOWN"
+
+    # Two analyzers report identical issue on app.py:10 (same CWE-78) -> grouped
+    f_bandit = Finding(
+        id="f-b1",
+        scan_id="s-dedup",
+        title="subprocess call with shell=True",
+        description="Bandit shell injection",
+        severity=SeverityEnum.HIGH,
+        category=FindingCategoryEnum.INJECTION,
+        scanner=ScannerTypeEnum.BANDIT,
+        rule_id="BANDIT-B602",
+        file_path="./app.py",
+        line_number=10,
+        cwe_ids=["CWE-78"],
+        confidence="HIGH",
+    )
+    f_sast = Finding(
+        id="f-s1",
+        scan_id="s-dedup",
+        title="Command Injection via shell=True",
+        description="SAST shell injection",
+        severity=SeverityEnum.CRITICAL,
+        category=FindingCategoryEnum.INJECTION,
+        scanner=ScannerTypeEnum.MULTI_LANG_SAST,
+        rule_id="PY-CMD-INJECTION",
+        file_path="app.py",
+        line_number=10,
+        cwe_ids=["CWE-78"],
+    )
+
+    # Distinct finding on the SAME line (different CWE & rule) -> preserved
+    f_distinct_rule = Finding(
+        id="f-s2",
+        scan_id="s-dedup",
+        title="Unused Variable 'cmd'",
+        description="Unused local variable",
+        severity=SeverityEnum.LOW,
+        category=FindingCategoryEnum.CODE_QUALITY,
+        scanner=ScannerTypeEnum.CODE_QUALITY_LINTER,
+        rule_id="CODE-UNUSED-VARIABLE",
+        file_path="app.py",
+        line_number=10,
+        cwe_ids=["CWE-561"],
+    )
+
+    # Distinct per-symbol findings with same rule_id on same line -> both preserved
+    f_ui_a = Finding(
+        id="f-ui-a",
+        scan_id="s-dedup",
+        title="Unused Import: 'sin'",
+        description="Unused sin",
+        severity=SeverityEnum.LOW,
+        category=FindingCategoryEnum.CODE_QUALITY,
+        scanner=ScannerTypeEnum.CODE_QUALITY_LINTER,
+        rule_id="CODE-UNUSED-IMPORT",
+        file_path="app.py",
+        line_number=2,
+        cwe_ids=["CWE-561"],
+    )
+    f_ui_b = Finding(
+        id="f-ui-b",
+        scan_id="s-dedup",
+        title="Unused Import: 'cos'",
+        description="Unused cos",
+        severity=SeverityEnum.LOW,
+        category=FindingCategoryEnum.CODE_QUALITY,
+        scanner=ScannerTypeEnum.CODE_QUALITY_LINTER,
+        rule_id="CODE-UNUSED-IMPORT",
+        file_path="app.py",
+        line_number=2,
+        cwe_ids=["CWE-561"],
+    )
+
+    dup_block = Finding(
+        id="f-dup",
+        scan_id="s-dedup",
+        title="Duplicate Code Block Detected",
+        description="Repeated block",
+        severity=SeverityEnum.LOW,
+        category=FindingCategoryEnum.CODE_QUALITY,
+        scanner=ScannerTypeEnum.CODE_QUALITY_LINTER,
+        rule_id="CODE-DUPLICATE-BLOCK",
+        file_path="other.py",
+        line_number=20,
+    )
+
+    result = SastEngine._deduplicate([f_bandit, f_sast, f_distinct_rule, f_ui_a, f_ui_b, dup_block, bare])
+    # 7 inputs -> f_bandit + f_sast grouped into 1 -> 6 total distinct findings
+    assert len(result) == 6
+
+    cmd_finding = next(f for f in result if "CWE-78" in f.cwe_ids)
+    assert cmd_finding.severity == "CRITICAL"  # promoted to highest severity
+    assert set(cmd_finding.detected_by) == {
+        ScannerTypeEnum.BANDIT.value,
+        ScannerTypeEnum.MULTI_LANG_SAST.value,
+    }
+    assert set(cmd_finding.grouped_rules) == {"BANDIT-B602", "PY-CMD-INJECTION"}
+
+    ui_titles = {f.title for f in result if f.rule_id == "CODE-UNUSED-IMPORT"}
+    assert ui_titles == {"Unused Import: 'sin'", "Unused Import: 'cos'"}
+
+    res_by_id = {f.id: f for f in result}
+    assert res_by_id["f-ui-a"].confidence == "HIGH"
+    assert res_by_id["f-dup"].confidence == "LOW"
+    assert res_by_id["f-bare"].confidence == "UNKNOWN"

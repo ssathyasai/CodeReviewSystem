@@ -693,7 +693,7 @@ class SastEngine:
                         code_snippet=item.get("code", "").strip(),
                         cwe_ids=[f"CWE-{item.get('issue_cwe', {}).get('id', 'N/A')}"] if item.get("issue_cwe") else [],
                         remediation_guidance=f"Review reference at {item.get('more_info')}" if item.get('more_info') else "Apply Python secure coding best practices.",
-                        confidence=item.get("issue_confidence", "HIGH")
+                        confidence=(item.get("issue_confidence") or "UNKNOWN").upper(),
                     ))
             elif res.returncode not in (0, 1) and res.stderr:
                 error_msg = res.stderr.strip()
@@ -943,7 +943,7 @@ class SastEngine:
                                             code_snippet="\n".join(raw_lines[max(0, clean_lines[i][0] - 1):clean_lines[i][0] + 5]),
                                             cwe_ids=["CWE-1041"],
                                             remediation_guidance=f"Extract duplicated logic into a shared reusable utility function in {orig_file} or a common helper module.",
-                                            confidence="HIGH"
+                                            confidence="LOW"
                                         ))
                                         break
                                 else:
@@ -1269,12 +1269,108 @@ class SastEngine:
         return findings, dup_count
 
     @classmethod
+    def _derive_documented_confidence(cls, f: Finding) -> str:
+        """
+        Documented rule-based confidence rubric:
+        - Explicit analyzer confidence (e.g. Bandit) is preserved when valid; 'UNKNOWN' if absent.
+        - HIGH: Deterministic AST/syntax/structural rules, exact token-prefix secrets, and versioned CVEs.
+        - MEDIUM: Intra-procedural regex or structural complexity heuristics without full taint tracking.
+        - LOW: Heuristic text/window similarity (e.g. duplicate block rolling hash).
+        - UNKNOWN: Fallback when no documented confidence signal exists.
+        """
+        rule = str(f.rule_id or "").upper()
+        scanner_str = str(f.scanner or "")
+        explicit = str(f.confidence or "").upper()
+
+        if "BANDIT" in scanner_str.upper() or rule.startswith("BANDIT-"):
+            return explicit if explicit in {"HIGH", "MEDIUM", "LOW"} else "UNKNOWN"
+
+        if rule == "CODE-DUPLICATE-BLOCK":
+            return "LOW"
+
+        if (
+            rule.startswith("SYNTAX-")
+            or rule.startswith("CODE-SYNTAX")
+            or rule.startswith("CODE-UNUSED-")
+            or rule in {"CODE-BARE-EXCEPT", "CODE-MUTABLE-DEFAULT", "CODE-ZERO-DIVISION"}
+            or rule.startswith("GITLEAKS-AWS")
+            or rule.startswith("GITLEAKS-OPENAI")
+            or rule.startswith("CVE-")
+            or rule.startswith("OSV-")
+            or "DEPENDENCY" in scanner_str.upper()
+        ):
+            return "HIGH"
+
+        if rule.startswith(("CODE-", "PY-", "JS-", "TS-", "SEC-", "GITLEAKS-", "JAVA-", "GO-", "PHP-")):
+            return "MEDIUM"
+
+        return explicit if explicit in {"HIGH", "MEDIUM", "LOW"} else "UNKNOWN"
+
+    @classmethod
     def _deduplicate(cls, findings: List[Finding]) -> List[Finding]:
-        seen = set()
-        deduped = []
+        """
+        Groups identical findings reported independently by multiple analyzers on the
+        same file and line while preserving distinct findings (such as separate unused
+        imports, separate CVEs, or distinct vulnerability types on the same line).
+        """
+        sev_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+        grouped: List[Finding] = []
+
+        def _norm_fp(path_str: Optional[str]) -> str:
+            p = (path_str or "").replace("\\", "/").strip()
+            while p.startswith("./") or p.startswith("/"):
+                p = p[2:] if p.startswith("./") else p[1:]
+            return p
+
+        def _is_cross_analyzer_duplicate(existing: Finding, cand: Finding) -> bool:
+            if _norm_fp(existing.file_path) != _norm_fp(cand.file_path):
+                return False
+            if (existing.line_number or 0) != (cand.line_number or 0):
+                return False
+
+            # Same rule: group only if title matches (keeps distinct per-symbol findings like sin vs cos separate)
+            if existing.rule_id == cand.rule_id:
+                return (existing.title or "").strip().lower() == (cand.title or "").strip().lower()
+
+            # Cross-analyzer duplicate on exact same file + line sharing non-empty CWE (or secret/hash family)
+            if str(existing.scanner) != str(cand.scanner):
+                existing_cwes = {c for c in (existing.cwe_ids or []) if c and c != "CWE-N/A"}
+                cand_cwes = {c for c in (cand.cwe_ids or []) if c and c != "CWE-N/A"}
+                if existing_cwes and cand_cwes and (existing_cwes & cand_cwes):
+                    return True
+            return False
+
         for f in findings:
-            key = (f.file_path, f.line_number, f.rule_id)
-            if key not in seen:
-                seen.add(key)
-                deduped.append(f)
-        return deduped
+            f.confidence = cls._derive_documented_confidence(f)
+            if not f.detected_by:
+                f.detected_by = [str(f.scanner)]
+            if not f.grouped_rules and f.rule_id:
+                f.grouped_rules = [str(f.rule_id)]
+
+            matched_idx: Optional[int] = None
+            for idx, existing in enumerate(grouped):
+                if _is_cross_analyzer_duplicate(existing, f):
+                    matched_idx = idx
+                    break
+
+            if matched_idx is None:
+                grouped.append(f)
+                continue
+
+            primary = grouped[matched_idx]
+            # Merge provenance and CWEs; promote candidate to primary if strictly higher severity
+            merged_scanners = sorted(set((primary.detected_by or [str(primary.scanner)]) + [str(f.scanner)]))
+            merged_rules = sorted(set((primary.grouped_rules or [primary.rule_id]) + ([f.rule_id] if f.rule_id else [])))
+            merged_cwes = sorted({c for c in (primary.cwe_ids or []) + (f.cwe_ids or []) if c and c != "CWE-N/A"})
+
+            if sev_rank.get(str(f.severity), 9) < sev_rank.get(str(primary.severity), 9):
+                f.detected_by = merged_scanners
+                f.grouped_rules = merged_rules
+                f.cwe_ids = merged_cwes
+                grouped[matched_idx] = f
+            else:
+                primary.detected_by = merged_scanners
+                primary.grouped_rules = merged_rules
+                primary.cwe_ids = merged_cwes
+
+        return grouped

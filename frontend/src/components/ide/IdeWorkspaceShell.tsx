@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, X } from 'lucide-react';
+import { PanelLeftOpen, PanelRightOpen, X } from 'lucide-react';
 
 interface Props {
   leftTitle: string;
@@ -9,6 +9,10 @@ interface Props {
   centerPanel: React.ReactNode;
   rightPanel: React.ReactNode;
   bottomPanel?: React.ReactNode;
+  leftOpen?: boolean;
+  rightOpen?: boolean;
+  onToggleLeft?: () => void;
+  onToggleRight?: () => void;
 }
 
 export const IdeWorkspaceShell: React.FC<Props> = ({
@@ -19,13 +23,22 @@ export const IdeWorkspaceShell: React.FC<Props> = ({
   centerPanel,
   rightPanel,
   bottomPanel,
+  leftOpen: controlledLeftOpen,
+  rightOpen: controlledRightOpen,
+  onToggleLeft,
+  onToggleRight,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [leftPct, setLeftPct] = useState(20);
+  const [leftPct, setLeftPct] = useState(18);
   const [rightPct, setRightPct] = useState(30);
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
+  const [internalLeftOpen, setInternalLeftOpen] = useState(true);
+  const [internalRightOpen, setInternalRightOpen] = useState(true);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+
+  const leftOpen = controlledLeftOpen !== undefined ? controlledLeftOpen : internalLeftOpen;
+  const rightOpen = controlledRightOpen !== undefined ? controlledRightOpen : internalRightOpen;
+  const toggleLeft = onToggleLeft || (() => setInternalLeftOpen((o) => !o));
+  const toggleRight = onToggleRight || (() => setInternalRightOpen((o) => !o));
 
   const draggingRef = useRef<'left' | 'right' | null>(null);
 
@@ -37,7 +50,7 @@ export const IdeWorkspaceShell: React.FC<Props> = ({
 
       if (draggingRef.current === 'left') {
         const pct = ((e.clientX - rect.left) / rect.width) * 100;
-        setLeftPct(Math.max(14, Math.min(35, pct)));
+        setLeftPct(Math.max(13, Math.min(34, pct)));
       } else if (draggingRef.current === 'right') {
         const pct = ((rect.right - e.clientX) / rect.width) * 100;
         setRightPct(Math.max(20, Math.min(45, pct)));
@@ -55,39 +68,46 @@ export const IdeWorkspaceShell: React.FC<Props> = ({
   }, []);
 
   const centerPct = Math.max(25, 100 - (leftOpen ? leftPct : 0) - (rightOpen ? rightPct : 0));
+  const needsCompactBar = Boolean(topToolbar) || !leftOpen || !rightOpen;
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-white">
-      {/* Compact Sub-bar for Panel Toggles + Optional Module Filter Pills */}
-      <div className="px-3 py-1.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2 shrink-0">
+      {/* Compact bar shown on mobile, or when filter toolbar / re-open panel buttons are needed */}
+      <div
+        className={`px-3 py-1 border-b border-[#E2E8F0] bg-[#F8FAFC] flex-wrap items-center justify-between gap-2 shrink-0 ${
+          needsCompactBar ? 'flex' : 'flex lg:hidden'
+        }`}
+      >
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={() => setLeftOpen((o) => !o)}
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white border border-[#E2E8F0] rounded text-[#0F172A] hover:bg-slate-50 cursor-pointer"
+            onClick={toggleLeft}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-white border border-[#E2E8F0] rounded text-[#0F172A] hover:bg-slate-50 cursor-pointer ${
+              leftOpen ? 'md:hidden' : ''
+            }`}
             title={leftOpen ? `Hide ${leftTitle}` : `Show ${leftTitle}`}
           >
-            {leftOpen ? <PanelLeftClose className="w-3.5 h-3.5 text-[#64748B]" /> : <PanelLeftOpen className="w-3.5 h-3.5 text-[#2563EB]" />}
+            <PanelLeftOpen className="w-3.5 h-3.5 text-[#2563EB]" />
             <span>{leftTitle}</span>
           </button>
           {topToolbar}
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Desktop Right Panel Toggle */}
-          <button
-            type="button"
-            onClick={() => setRightOpen((o) => !o)}
-            className="hidden lg:inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white border border-[#E2E8F0] rounded text-[#0F172A] hover:bg-slate-50 cursor-pointer"
-          >
-            <span>{rightTitle}</span>
-            {rightOpen ? <PanelRightClose className="w-3.5 h-3.5 text-[#64748B]" /> : <PanelRightOpen className="w-3.5 h-3.5 text-[#2563EB]" />}
-          </button>
-          {/* Mobile / Tablet Drawer Toggle */}
+          {!rightOpen && (
+            <button
+              type="button"
+              onClick={toggleRight}
+              className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-white border border-[#E2E8F0] rounded text-[#0F172A] hover:bg-slate-50 cursor-pointer"
+            >
+              <span>Show {rightTitle}</span>
+              <PanelRightOpen className="w-3.5 h-3.5 text-[#2563EB]" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setMobileDrawerOpen(true)}
-            className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-[#2563EB] text-white rounded cursor-pointer"
+            className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-[#2563EB] text-white rounded cursor-pointer"
           >
             <PanelRightOpen className="w-3.5 h-3.5" />
             <span>{rightTitle}</span>
@@ -95,13 +115,13 @@ export const IdeWorkspaceShell: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Main Three-Panel Row */}
+      {/* Main Three-Panel Row (~18% / ~52% / ~30%) */}
       <div ref={containerRef} className="flex-1 flex min-h-0 overflow-hidden relative">
         {/* LEFT PANEL */}
         {leftOpen && (
           <div
             style={{ width: `${leftPct}%` }}
-            className="hidden md:flex flex-col min-w-[180px] max-w-[380px] border-r border-[#E2E8F0] overflow-hidden shrink-0"
+            className="hidden md:flex flex-col min-w-[170px] max-w-[380px] border-r border-[#E2E8F0] overflow-hidden shrink-0"
           >
             {leftPanel}
           </div>
@@ -112,7 +132,7 @@ export const IdeWorkspaceShell: React.FC<Props> = ({
               <span className="text-xs font-semibold text-[#0F172A]">{leftTitle}</span>
               <button
                 type="button"
-                onClick={() => setLeftOpen(false)}
+                onClick={toggleLeft}
                 className="p-1 text-[#64748B] hover:text-[#0F172A] rounded cursor-pointer"
                 aria-label={`Close ${leftTitle}`}
               >
@@ -126,11 +146,12 @@ export const IdeWorkspaceShell: React.FC<Props> = ({
         {/* Left Resize Handle */}
         {leftOpen && (
           <div
-            onMouseDown={() => {
+            onMouseDown={(e) => {
+              e.preventDefault();
               draggingRef.current = 'left';
             }}
-            className="hidden md:block w-1 cursor-col-resize hover:bg-[#2563EB]/40 transition-colors shrink-0"
-            title="Drag to resize explorer"
+            className="hidden md:block w-1.5 -ml-0.5 z-10 cursor-col-resize hover:bg-[#2563EB]/40 transition-colors shrink-0"
+            title="Drag to resize File Explorer"
           />
         )}
 
@@ -145,11 +166,12 @@ export const IdeWorkspaceShell: React.FC<Props> = ({
         {/* Right Resize Handle */}
         {rightOpen && (
           <div
-            onMouseDown={() => {
+            onMouseDown={(e) => {
+              e.preventDefault();
               draggingRef.current = 'right';
             }}
-            className="hidden lg:block w-1 cursor-col-resize hover:bg-[#2563EB]/40 transition-colors shrink-0"
-            title="Drag to resize details panel"
+            className="hidden lg:block w-1.5 -mr-0.5 z-10 cursor-col-resize hover:bg-[#2563EB]/40 transition-colors shrink-0"
+            title="Drag to resize AI Review Panel"
           />
         )}
 

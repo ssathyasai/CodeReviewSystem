@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Editor, { DiffEditor, type OnMount } from '@monaco-editor/react';
 import type * as monacoType from 'monaco-editor';
 import {
@@ -12,6 +12,9 @@ import {
   AlertTriangle,
   Columns2,
   Code2,
+  FileCheck2,
+  Minus,
+  Plus,
 } from 'lucide-react';
 import type { AiReviewItem, FileItem, Finding } from '../../types';
 import { ensureMonacoConfigured } from '../../utils/monacoSetup';
@@ -95,80 +98,100 @@ export const SourceCodeEditor: React.FC<Props> = ({
   const decorationsRef = useRef<string[]>([]);
   const [copied, setCopied] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [fontSize, setFontSize] = useState<number>(14);
+  const [viewMode, setViewMode] = useState<'original' | 'modified' | 'diff'>('original');
 
   const monacoLang = useMemo(() => getMonacoLanguage(filePath), [filePath]);
   const patchedSource = useMemo(
     () => (content !== null ? buildFullPatchedSource(content, linkedReview) : null),
     [content, linkedReview]
   );
-  const canShowDiff = Boolean(patchedSource !== null && patchedSource !== content);
+  const canShowPatchedViews = Boolean(patchedSource !== null && patchedSource !== content);
 
-  // Sync decorations & scroll when file, content, or selectedFinding updates
+  // Sync external diffMode prop to internal 3-mode selector
+  useEffect(() => {
+    if (diffMode && canShowPatchedViews) {
+      setViewMode('diff');
+    } else if (!diffMode) {
+      setViewMode((prev) => (prev === 'diff' ? 'original' : prev));
+    }
+  }, [diffMode, canShowPatchedViews]);
+
+  // Reset to original if selected file/finding has no patched version
+  useEffect(() => {
+    if (!canShowPatchedViews && viewMode !== 'original') {
+      setViewMode('original');
+    }
+  }, [canShowPatchedViews, viewMode]);
+
+  const applyDecorationsAndScroll = useCallback(
+    (editor: monacoType.editor.IStandaloneCodeEditor, monaco: typeof monacoType) => {
+      if (content === null || viewMode !== 'original') return;
+      const model = editor.getModel();
+      if (!model) return;
+      const lineCount = model.getLineCount();
+
+      const newDecorations: monacoType.editor.IModelDeltaDecoration[] = [];
+      for (const f of findingsInFile) {
+        const ln = Math.min(Math.max(1, f.line_number || 1), lineCount);
+        const lineText = model.getLineContent(ln) || '';
+        const firstNonWs = Math.max(1, lineText.search(/\S/) + 1);
+        const endCol = Math.max(firstNonWs + 1, lineText.length + 1);
+        const sev = (f.severity || 'LOW').toLowerCase();
+        const sevCls = ['critical', 'high', 'medium', 'low'].includes(sev) ? sev : 'low';
+        const isActiveFinding = selectedFinding?.id === f.id;
+
+        newDecorations.push({
+          range: new monaco.Range(ln, firstNonWs, ln, endCol),
+          options: {
+            isWholeLine: true,
+            className: `monaco-line-${sevCls}`,
+            glyphMarginClassName: `monaco-glyph-${sevCls}`,
+            overviewRuler: {
+              color:
+                sevCls === 'critical'
+                  ? '#DC2626'
+                  : sevCls === 'high'
+                  ? '#EA580C'
+                  : sevCls === 'medium'
+                  ? '#D97706'
+                  : '#2563EB',
+              position: monaco.editor.OverviewRulerLane.Right,
+            },
+            hoverMessage: [
+              { value: `**${f.severity}: ${f.title}**${isActiveFinding ? ' _(Selected)_' : ''}` },
+              { value: `Rule: \`${f.rule_id}\` — ${f.description}` },
+            ],
+          },
+        });
+        newDecorations.push({
+          range: new monaco.Range(ln, firstNonWs, ln, endCol),
+          options: {
+            inlineClassName: `monaco-inline-underline-${sevCls}`,
+          },
+        });
+      }
+
+      decorationsRef.current = editor.deltaDecorations(decorationsRef.current, newDecorations);
+
+      if (selectedFinding?.line_number) {
+        const ln = Math.min(Math.max(1, selectedFinding.line_number), lineCount);
+        editor.revealLineInCenter(ln);
+        editor.setPosition({ lineNumber: ln, column: 1 });
+      } else if (filePath && scrollPositionsRef.current[filePath] !== undefined) {
+        editor.setScrollTop(scrollPositionsRef.current[filePath]);
+      }
+    },
+    [content, viewMode, findingsInFile, selectedFinding, filePath, scrollPositionsRef]
+  );
+
+  // Sync decorations & scroll when file, content, findings, or selectedFinding updates
   useEffect(() => {
     const editor = editorRef.current;
     const monaco = monacoRef.current;
-    if (!editor || !monaco || content === null || diffMode) return;
-
-    const model = editor.getModel();
-    if (!model) return;
-    const lineCount = model.getLineCount();
-
-    const newDecorations: monacoType.editor.IModelDeltaDecoration[] = [];
-    for (const f of findingsInFile) {
-      const ln = Math.min(Math.max(1, f.line_number || 1), lineCount);
-      const lineText = model.getLineContent(ln) || '';
-      const firstNonWs = Math.max(1, lineText.search(/\S/) + 1);
-      const endCol = Math.max(firstNonWs + 1, lineText.length + 1);
-      const sev = (f.severity || 'LOW').toLowerCase();
-      const sevCls = ['critical', 'high', 'medium', 'low'].includes(sev) ? sev : 'low';
-
-      newDecorations.push({
-        range: new monaco.Range(ln, firstNonWs, ln, endCol),
-        options: {
-          isWholeLine: true,
-          className: `monaco-line-${sevCls}`,
-          glyphMarginClassName: `monaco-glyph-${sevCls}`,
-          overviewRuler: {
-            color:
-              sevCls === 'critical'
-                ? '#DC2626'
-                : sevCls === 'high'
-                ? '#EA580C'
-                : sevCls === 'medium'
-                ? '#D97706'
-                : '#2563EB',
-            position: monaco.editor.OverviewRulerLane.Right,
-          },
-          hoverMessage: [
-            { value: `**${f.severity}: ${f.title}**` },
-            { value: `Rule: \`${f.rule_id}\` — ${f.description}` },
-          ],
-        },
-      });
-      newDecorations.push({
-        range: new monaco.Range(ln, firstNonWs, ln, endCol),
-        options: {
-          inlineClassName: `monaco-inline-underline-${sevCls}`,
-        },
-      });
-    }
-
-    decorationsRef.current = editor.deltaDecorations(decorationsRef.current, newDecorations);
-  }, [content, findingsInFile, diffMode]);
-
-  // Scroll to selected finding line cleanly, or restore saved scroll position per file
-  useEffect(() => {
-    const editor = editorRef.current;
-    if (!editor || content === null || diffMode) return;
-
-    if (selectedFinding?.line_number) {
-      const ln = selectedFinding.line_number;
-      editor.revealLineInCenter(ln);
-      editor.setPosition({ lineNumber: ln, column: 1 });
-    } else if (filePath && scrollPositionsRef.current[filePath] !== undefined) {
-      editor.setScrollTop(scrollPositionsRef.current[filePath]);
-    }
-  }, [selectedFinding, filePath, content, diffMode, scrollPositionsRef]);
+    if (!editor || !monaco) return;
+    applyDecorationsAndScroll(editor, monaco);
+  }, [applyDecorationsAndScroll]);
 
   // Escape exits fullscreen
   useEffect(() => {
@@ -180,22 +203,32 @@ export const SourceCodeEditor: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [fullscreen]);
 
+  const findingsRef = useRef(findingsInFile);
+  findingsRef.current = findingsInFile;
+  const onSelectFindingRef = useRef(onSelectFinding);
+  onSelectFindingRef.current = onSelectFinding;
+  const filePathRef = useRef(filePath);
+  filePathRef.current = filePath;
+
   const handleMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
 
+    // Immediately apply decorations & reveal selected line on initial editor mount
+    applyDecorationsAndScroll(editor, monaco);
+
     editor.onDidScrollChange((e) => {
-      if (filePath && e.scrollTopChanged) {
-        scrollPositionsRef.current[filePath] = e.scrollTop;
+      if (filePathRef.current && e.scrollTopChanged) {
+        scrollPositionsRef.current[filePathRef.current] = e.scrollTop;
       }
     });
 
     editor.onMouseDown((e) => {
       const clickedLine = e.target?.position?.lineNumber;
       if (!clickedLine) return;
-      const hit = findingsInFile.find((f) => f.line_number === clickedLine);
+      const hit = findingsRef.current.find((f) => f.line_number === clickedLine);
       if (hit) {
-        onSelectFinding(hit);
+        onSelectFindingRef.current(hit);
       }
     });
   };
@@ -205,10 +238,16 @@ export const SourceCodeEditor: React.FC<Props> = ({
   };
 
   const handleCopy = () => {
-    if (!content) return;
-    navigator.clipboard.writeText(content);
+    const textToCopy = viewMode === 'modified' && patchedSource !== null ? patchedSource : content;
+    if (!textToCopy) return;
+    navigator.clipboard.writeText(textToCopy);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  const switchView = (next: 'original' | 'modified' | 'diff') => {
+    setViewMode(next);
+    onToggleDiffMode(next === 'diff');
   };
 
   const containerCls = fullscreen
@@ -228,7 +267,7 @@ export const SourceCodeEditor: React.FC<Props> = ({
             return (
               <div
                 key={tabPath}
-                className={`group flex items-center gap-1.5 px-3 py-1.5 border-r border-[#E2E8F0] text-[13px] cursor-pointer shrink-0 ${
+                className={`group flex items-center gap-1.5 px-3 py-1 border-r border-[#E2E8F0] text-[13px] cursor-pointer shrink-0 ${
                   active
                     ? 'bg-white text-[#0F172A] font-medium border-t-2 border-t-[#2563EB]'
                     : 'text-[#64748B] hover:bg-slate-100'
@@ -236,7 +275,7 @@ export const SourceCodeEditor: React.FC<Props> = ({
                 onClick={() => onSelectTab(tabPath)}
                 title={tabPath}
               >
-                <span className="font-mono text-[12.5px] truncate max-w-[140px]">{fileName}</span>
+                <span className="font-mono text-[12.5px] truncate max-w-[150px]">{fileName}</span>
                 {openTabs.length > 1 && (
                   <button
                     type="button"
@@ -257,7 +296,7 @@ export const SourceCodeEditor: React.FC<Props> = ({
       )}
 
       {/* Breadcrumbs & Compact Editor Toolbar */}
-      <div className="px-3 py-1.5 bg-white border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="px-3 py-1 bg-white border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1 text-[13px] text-[#64748B] min-w-0 overflow-hidden">
           {breadcrumbParts.length > 0 ? (
             breadcrumbParts.map((part, idx) => (
@@ -280,16 +319,21 @@ export const SourceCodeEditor: React.FC<Props> = ({
               <StatusBadge status={fileMeta.analysis_status} />
             </span>
           )}
+          {viewMode === 'modified' && canShowPatchedViews && (
+            <span className="ml-2 px-1.5 py-0.5 text-[11px] font-medium rounded bg-emerald-50 text-[#16A34A] border border-emerald-200">
+              Modified Preview
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {canShowDiff && (
+          {canShowPatchedViews && (
             <div className="inline-flex rounded border border-[#E2E8F0] bg-[#F8FAFC] p-0.5 text-[12px]">
               <button
                 type="button"
-                onClick={() => onToggleDiffMode(false)}
+                onClick={() => switchView('original')}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded cursor-pointer ${
-                  !diffMode ? 'bg-white text-[#0F172A] font-medium shadow-2xs' : 'text-[#64748B]'
+                  viewMode === 'original' ? 'bg-white text-[#0F172A] font-medium shadow-2xs' : 'text-[#64748B]'
                 }`}
               >
                 <Code2 className="w-3 h-3" />
@@ -297,9 +341,19 @@ export const SourceCodeEditor: React.FC<Props> = ({
               </button>
               <button
                 type="button"
-                onClick={() => onToggleDiffMode(true)}
+                onClick={() => switchView('modified')}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded cursor-pointer ${
-                  diffMode ? 'bg-white text-[#2563EB] font-medium shadow-2xs' : 'text-[#64748B]'
+                  viewMode === 'modified' ? 'bg-white text-[#16A34A] font-medium shadow-2xs' : 'text-[#64748B]'
+                }`}
+              >
+                <FileCheck2 className="w-3 h-3" />
+                <span>Modified</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchView('diff')}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded cursor-pointer ${
+                  viewMode === 'diff' ? 'bg-white text-[#2563EB] font-medium shadow-2xs' : 'text-[#64748B]'
                 }`}
               >
                 <Columns2 className="w-3 h-3" />
@@ -308,7 +362,31 @@ export const SourceCodeEditor: React.FC<Props> = ({
             </div>
           )}
 
-          {!isBinary && content !== null && !diffMode && (
+          {/* Adjustable Editor Font Size (Default 14px) */}
+          <div
+            className="inline-flex items-center border border-[#E2E8F0] rounded bg-[#F8FAFC] text-[11px] font-mono text-[#0F172A]"
+            title="Adjust editor font size"
+          >
+            <button
+              type="button"
+              onClick={() => setFontSize((s) => Math.max(11, s - 1))}
+              className="px-1.5 py-1 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+              aria-label="Decrease editor font size"
+            >
+              <Minus className="w-3 h-3" />
+            </button>
+            <span className="px-1 select-none">{fontSize}px</span>
+            <button
+              type="button"
+              onClick={() => setFontSize((s) => Math.min(22, s + 1))}
+              className="px-1.5 py-1 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+              aria-label="Increase editor font size"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          </div>
+
+          {!isBinary && content !== null && viewMode !== 'diff' && (
             <button
               type="button"
               onClick={triggerFind}
@@ -372,7 +450,7 @@ export const SourceCodeEditor: React.FC<Props> = ({
               {skipReason ? `Skipped: ${skipReason.replace(/_/g, ' ')}` : 'File could not be loaded from workspace.'}
             </p>
           </div>
-        ) : diffMode && patchedSource !== null ? (
+        ) : viewMode === 'diff' && patchedSource !== null ? (
           <DiffEditor
             height="100%"
             language={monacoLang}
@@ -382,11 +460,33 @@ export const SourceCodeEditor: React.FC<Props> = ({
             options={{
               readOnly: true,
               renderSideBySide: true,
-              fontSize: 14,
+              fontSize,
               fontFamily: "'JetBrains Mono', Consolas, monospace",
               minimap: { enabled: false },
               scrollBeyondLastLine: false,
               automaticLayout: true,
+            }}
+          />
+        ) : viewMode === 'modified' && patchedSource !== null ? (
+          <Editor
+            height="100%"
+            path={`${filePath}.modified`}
+            language={monacoLang}
+            value={patchedSource}
+            theme="vs"
+            options={{
+              readOnly: true,
+              domReadOnly: true,
+              fontSize,
+              fontFamily: "'JetBrains Mono', Consolas, monospace",
+              lineNumbers: 'on',
+              folding: true,
+              glyphMargin: false,
+              scrollBeyondLastLine: false,
+              automaticLayout: true,
+              wordWrap: 'off',
+              minimap: { enabled: false },
+              find: { addExtraSpaceOnTop: false },
             }}
           />
         ) : (
@@ -400,7 +500,7 @@ export const SourceCodeEditor: React.FC<Props> = ({
             options={{
               readOnly: true,
               domReadOnly: true,
-              fontSize: 14,
+              fontSize,
               fontFamily: "'JetBrains Mono', Consolas, monospace",
               lineNumbers: 'on',
               folding: true,

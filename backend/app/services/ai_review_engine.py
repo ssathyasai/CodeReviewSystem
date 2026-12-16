@@ -30,7 +30,9 @@ from backend.app.services.risk_scoring import calculate_risk_score, compute_qual
 logger = logging.getLogger("codereview.ai_review")
 
 
-def _confidence_label(score: float) -> str:
+def _confidence_label(score: Optional[float]) -> str:
+    if score is None or score <= 0.0:
+        return "UNKNOWN"
     if score >= 0.8:
         return "HIGH"
     if score >= 0.55:
@@ -304,11 +306,14 @@ Respond ONLY with valid JSON with these exact keys:
             parsed = json.loads(_strip_code_fences(content))
             if not isinstance(parsed, dict):
                 return None
-            try:
-                conf = float(parsed.get("confidence", 0.75))
-            except (TypeError, ValueError):
-                conf = 0.75
-            conf = max(0.0, min(1.0, conf))
+            raw_conf = parsed.get("confidence")
+            if raw_conf is None:
+                conf = 0.0
+            else:
+                try:
+                    conf = max(0.0, min(1.0, float(raw_conf)))
+                except (TypeError, ValueError):
+                    conf = 0.0
             return {
                 "issue_explanation": parsed.get("issue_explanation") or parsed.get("explanation") or finding.description,
                 "root_cause": parsed.get("root_cause") or "Security or quality defect identified by AI review.",
@@ -469,7 +474,7 @@ Respond ONLY with valid JSON with these exact keys:
         validation_details: List[str] = list(call_errors)
         manual_review_reason: Optional[str] = None
         human_review_required = True
-        confidence_score = 0.85
+        confidence_score = 0.0
 
         suggested_code: Optional[str] = None
         issue_explanation = finding.description

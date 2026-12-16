@@ -75,9 +75,11 @@ class Finding(BaseModel):
     remediation_guidance: Optional[str] = Field(None, description="Step-by-step remediation advice")
     suggested_fix: Optional[str] = Field(None, description="Suggested replacement code")
     
-    confidence: str = Field("HIGH", description="HIGH, MEDIUM, LOW")
+    confidence: str = Field("UNKNOWN", description="HIGH, MEDIUM, LOW, or UNKNOWN when unavailable")
     language: Optional[str] = Field(None, description="Detected source language for this file")
     framework: Optional[str] = Field(None, description="Detected framework (e.g., Streamlit, FastAPI, React)")
+    detected_by: List[str] = Field(default_factory=list, description="Analyzers that reported this finding")
+    grouped_rules: List[str] = Field(default_factory=list, description="Merged rule IDs when grouped across analyzers")
     status: FindingStatusEnum = Field(FindingStatusEnum.OPEN, description="Status of the finding")
     is_false_positive: bool = Field(False, description="Flagged as false positive")
     contextual_false_positive_likely: bool = Field(False, description="Flagged as likely false positive by contextual review")

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiService } from '../../services/api';
 import type {
   AiReviewItem,
@@ -10,6 +10,7 @@ import type {
 import {
   getFindingModule,
   getSastSubgroup,
+  normalizeWorkspacePath,
   SEVERITY_ORDER,
 } from '../../utils/findingHelpers';
 import { IdeWorkspaceShell } from './IdeWorkspaceShell';
@@ -31,24 +32,21 @@ interface Props {
   findings: Finding[];
   aiReviews: AiReviewItem[];
   selectedFilePath: string;
+  selectedFindingId: string | null;
   openTabs: string[];
   onSelectFile: (path: string) => void;
+  onSelectFindingId: (findingId: string | null) => void;
   onCloseTab: (path: string) => void;
   fileContentCache: Record<string, FileContentCacheEntry>;
   onCacheFileContent: (path: string, entry: FileContentCacheEntry) => void;
   scrollPositionsRef: React.MutableRefObject<Record<string, number>>;
-  onApproveRec: (recId: string) => Promise<void>;
-  onApplyFix: (finding: Finding, rec?: AiReviewItem | null) => Promise<void>;
+  onApproveAndApply: (finding: Finding, rec?: AiReviewItem | null) => Promise<void>;
   onUpdateStatus: (findingId: string, status: FindingStatus) => Promise<void>;
   onSubmitFeedback: (findingId: string, reason: string) => Promise<void>;
   onRevalidate: (recId: string) => Promise<void>;
 }
 
 type SastSubFilter = 'ALL' | 'Secret Detection' | 'Dependency Analysis' | 'Security Rules';
-
-function normalizePath(p?: string): string {
-  return (p || '').replace(/\\/g, '/').replace(/^\//, '');
-}
 
 export const CodeReviewWorkspace: React.FC<Props> = ({
   mode,
@@ -57,25 +55,34 @@ export const CodeReviewWorkspace: React.FC<Props> = ({
   findings,
   aiReviews,
   selectedFilePath,
+  selectedFindingId,
   openTabs,
   onSelectFile,
+  onSelectFindingId,
   onCloseTab,
   fileContentCache,
   onCacheFileContent,
   scrollPositionsRef,
-  onApproveRec,
-  onApplyFix,
+  onApproveAndApply,
   onUpdateStatus,
   onSubmitFeedback,
   onRevalidate,
 }) => {
   const [sastFilter, setSastFilter] = useState<SastSubFilter>('ALL');
-  const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
   const [diffMode, setDiffMode] = useState(false);
   const [problemsCollapsed, setProblemsCollapsed] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
 
-  // Scoped findings for this module
+  // Track explicit user selection of a zero-finding file so auto-selection does not override it
+  const manualCleanFileRef = useRef(false);
+
+  useEffect(() => {
+    manualCleanFileRef.current = false;
+  }, [scanId, mode]);
+
+  // Scoped findings for this module sorted by severity
   const moduleFindings = useMemo(() => {
     if (mode === 'code-review') {
       return findings.filter((f) => getFindingModule(f) === 'Code Quality');
@@ -93,44 +100,83 @@ export const CodeReviewWorkspace: React.FC<Props> = ({
     [moduleFindings]
   );
 
-  // Auto-open the file containing the highest-priority finding in this module if current selection lacks findings
+  // Live Finding derived directly from selectedFindingId so reloads/updates never go stale
+  const selectedFinding = useMemo(() => {
+    if (!selectedFindingId) return null;
+    return sortedModuleFindings.find((f) => f.id === selectedFindingId) || null;
+  }, [sortedModuleFindings, selectedFindingId]);
+
+  // Guaranteed single-source-of-truth automatic selection & recovery across async loads / module switches
   useEffect(() => {
+    const normSelectedFile = normalizeWorkspacePath(selectedFilePath);
+
     if (sortedModuleFindings.length === 0) {
-      if (!selectedFilePath && directoryInfo?.files?.length) {
+      if (!normSelectedFile && directoryInfo?.files?.length) {
         const firstText = directoryInfo.files.find((f) => !f.is_binary) || directoryInfo.files[0];
-        if (firstText) onSelectFile(firstText.path);
+        if (firstText) onSelectFile(normalizeWorkspacePath(firstText.path));
       }
       return;
     }
 
-    const currentHasModuleFindings =
-      selectedFilePath &&
-      sortedModuleFindings.some((f) => normalizePath(f.file_path) === normalizePath(selectedFilePath));
+    // If user explicitly opened a zero-finding file and it's still loaded, respect it unless editor lost selection
+    if (manualCleanFileRef.current && normSelectedFile) {
+      return;
+    }
 
-    if (!selectedFilePath || !currentHasModuleFindings) {
-      const top = sortedModuleFindings.find((f) => Boolean(f.file_path));
-      if (top?.file_path) {
-        onSelectFile(normalizePath(top.file_path));
-        setSelectedFinding(top);
+    // Case 1: Selected finding exists -> make sure its file is loaded in the center editor!
+    if (selectedFinding) {
+      const targetFile = normalizeWorkspacePath(selectedFinding.file_path);
+      if (targetFile && normSelectedFile !== targetFile) {
+        onSelectFile(targetFile);
+      } else if (!targetFile && !normSelectedFile && directoryInfo?.files?.length) {
+        const firstText = directoryInfo.files.find((f) => !f.is_binary) || directoryInfo.files[0];
+        if (firstText) onSelectFile(normalizeWorkspacePath(firstText.path));
+      }
+      return;
+    }
+
+    // Case 2: No active finding selected (initial mount, async load, or filter change)
+    // Prefer highest-priority finding in the currently open file if one matches, else top global finding with a file
+    const inCurrentFile = normSelectedFile
+      ? sortedModuleFindings.find((f) => normalizeWorkspacePath(f.file_path) === normSelectedFile)
+      : undefined;
+    const candidate =
+      inCurrentFile ||
+      sortedModuleFindings.find((f) => Boolean(normalizeWorkspacePath(f.file_path))) ||
+      sortedModuleFindings[0];
+
+    if (candidate) {
+      onSelectFindingId(candidate.id);
+      const candidateFile = normalizeWorkspacePath(candidate.file_path);
+      if (candidateFile && candidateFile !== normSelectedFile) {
+        onSelectFile(candidateFile);
+      } else if (!candidateFile && !normSelectedFile && directoryInfo?.files?.length) {
+        const firstText = directoryInfo.files.find((f) => !f.is_binary) || directoryInfo.files[0];
+        if (firstText) onSelectFile(normalizeWorkspacePath(firstText.path));
       }
     }
-  }, [mode, sortedModuleFindings.length]);
-
-  // Keep selectedFinding updated when findings array reloads after approve/apply/ignore
-  useEffect(() => {
-    if (!selectedFinding) return;
-    const fresh = findings.find((f) => f.id === selectedFinding.id);
-    if (fresh) setSelectedFinding(fresh);
-  }, [findings]);
+  }, [
+    scanId,
+    mode,
+    selectedFinding,
+    selectedFilePath,
+    sortedModuleFindings,
+    directoryInfo,
+    onSelectFile,
+    onSelectFindingId,
+  ]);
 
   const selectedFileMeta: FileItem | undefined = useMemo(
-    () => directoryInfo?.files?.find((f) => normalizePath(f.path) === normalizePath(selectedFilePath)),
+    () =>
+      directoryInfo?.files?.find(
+        (f) => normalizeWorkspacePath(f.path) === normalizeWorkspacePath(selectedFilePath)
+      ),
     [directoryInfo, selectedFilePath]
   );
 
-  // Fetch file content into shared cache if not yet loaded
+  // Fetch file content into shared cache whenever selectedFilePath changes
   useEffect(() => {
-    const norm = normalizePath(selectedFilePath);
+    const norm = normalizeWorkspacePath(selectedFilePath);
     if (!norm) return;
     if (fileContentCache[norm]) return;
     if (selectedFileMeta?.is_binary) {
@@ -171,31 +217,40 @@ export const CodeReviewWorkspace: React.FC<Props> = ({
   }, [scanId, selectedFilePath, selectedFileMeta, fileContentCache, onCacheFileContent]);
 
   const findingsInSelectedFile = useMemo(() => {
-    const norm = normalizePath(selectedFilePath);
+    const norm = normalizeWorkspacePath(selectedFilePath);
     if (!norm) return [];
-    return sortedModuleFindings.filter((f) => normalizePath(f.file_path) === norm);
+    return sortedModuleFindings.filter((f) => normalizeWorkspacePath(f.file_path) === norm);
   }, [sortedModuleFindings, selectedFilePath]);
 
   const handleSelectFileAndSync = useCallback(
     (path: string) => {
-      const norm = normalizePath(path);
+      const norm = normalizeWorkspacePath(path);
       onSelectFile(norm);
       setDiffMode(false);
-      const firstInFile = sortedModuleFindings.find((f) => normalizePath(f.file_path) === norm) || null;
-      setSelectedFinding(firstInFile);
+      const firstInFile =
+        sortedModuleFindings.find((f) => normalizeWorkspacePath(f.file_path) === norm) || null;
+      if (firstInFile) {
+        manualCleanFileRef.current = false;
+        onSelectFindingId(firstInFile.id);
+      } else {
+        manualCleanFileRef.current = true;
+        onSelectFindingId(null);
+      }
     },
-    [onSelectFile, sortedModuleFindings]
+    [onSelectFile, onSelectFindingId, sortedModuleFindings]
   );
 
   const handleSelectFindingAndSync = useCallback(
     (finding: Finding) => {
-      setSelectedFinding(finding);
+      manualCleanFileRef.current = false;
+      onSelectFindingId(finding.id);
       setDiffMode(false);
-      if (finding.file_path) {
-        onSelectFile(normalizePath(finding.file_path));
+      const fp = normalizeWorkspacePath(finding.file_path);
+      if (fp) {
+        onSelectFile(fp);
       }
     },
-    [onSelectFile]
+    [onSelectFile, onSelectFindingId]
   );
 
   const linkedReview = useMemo(() => {
@@ -203,7 +258,7 @@ export const CodeReviewWorkspace: React.FC<Props> = ({
     return aiReviews.find((r) => r.linked_finding_id === selectedFinding.id) || null;
   }, [aiReviews, selectedFinding]);
 
-  const currentCached = fileContentCache[normalizePath(selectedFilePath)];
+  const currentCached = fileContentCache[normalizeWorkspacePath(selectedFilePath)];
 
   const sastToolbar =
     mode === 'sast' ? (
@@ -220,7 +275,7 @@ export const CodeReviewWorkspace: React.FC<Props> = ({
             key={val}
             type="button"
             onClick={() => setSastFilter(val)}
-            className={`px-2 py-1 rounded border cursor-pointer ${
+            className={`px-2 py-0.5 rounded border cursor-pointer ${
               sastFilter === val
                 ? 'bg-blue-50 border-[#2563EB] text-[#2563EB] font-semibold'
                 : 'bg-white border-[#E2E8F0] text-[#64748B] hover:text-[#0F172A]'
@@ -235,14 +290,19 @@ export const CodeReviewWorkspace: React.FC<Props> = ({
   return (
     <IdeWorkspaceShell
       leftTitle="Explorer"
-      rightTitle={mode === 'sast' ? 'Security Details' : 'Issue & AI Review'}
+      rightTitle={mode === 'sast' ? 'Security Details' : 'AI Review'}
       topToolbar={sastToolbar}
+      leftOpen={leftOpen}
+      rightOpen={rightOpen}
+      onToggleLeft={() => setLeftOpen((o) => !o)}
+      onToggleRight={() => setRightOpen((o) => !o)}
       leftPanel={
         <FileExplorer
           tree={directoryInfo?.tree || null}
           findings={sortedModuleFindings}
           selectedFilePath={selectedFilePath}
           onSelectFile={handleSelectFileAndSync}
+          onCollapseExplorer={() => setLeftOpen(false)}
           emptyMessage={
             mode === 'sast'
               ? 'No files contain static security findings under this filter.'
@@ -282,11 +342,11 @@ export const CodeReviewWorkspace: React.FC<Props> = ({
           diffMode={diffMode}
           onToggleDiffMode={() => setDiffMode((d) => !d)}
           onSelectFinding={handleSelectFindingAndSync}
-          onApprove={onApproveRec}
-          onApply={onApplyFix}
+          onApproveAndApply={onApproveAndApply}
           onUpdateStatus={onUpdateStatus}
           onSubmitFeedback={onSubmitFeedback}
           onRevalidate={onRevalidate}
+          onCollapsePanel={() => setRightOpen(false)}
         />
       }
       bottomPanel={

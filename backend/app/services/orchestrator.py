@@ -122,6 +122,7 @@ class ScanOrchestrator:
             all_findings: List[Finding] = []
             all_findings.extend(sast_findings)
             all_findings.extend(gov_findings)
+            all_findings = SastEngine._deduplicate(all_findings)
 
             static_elapsed = round(time.time() - stage_start, 2)
 
