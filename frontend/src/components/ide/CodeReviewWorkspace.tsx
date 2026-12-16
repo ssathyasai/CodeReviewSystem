@@ -17,7 +17,6 @@ import { IdeWorkspaceShell } from './IdeWorkspaceShell';
 import { FileExplorer } from './FileExplorer';
 import { SourceCodeEditor } from './SourceCodeEditor';
 import { IssueDetailsPanel } from './IssueDetailsPanel';
-import { ProblemsPanel } from './ProblemsPanel';
 
 export interface FileContentCacheEntry {
   content: string | null;
@@ -70,7 +69,6 @@ export const CodeReviewWorkspace: React.FC<Props> = ({
 }) => {
   const [sastFilter, setSastFilter] = useState<SastSubFilter>('ALL');
   const [diffMode, setDiffMode] = useState(false);
-  const [problemsCollapsed, setProblemsCollapsed] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
@@ -347,15 +345,6 @@ export const CodeReviewWorkspace: React.FC<Props> = ({
           onSubmitFeedback={onSubmitFeedback}
           onRevalidate={onRevalidate}
           onCollapsePanel={() => setRightOpen(false)}
-        />
-      }
-      bottomPanel={
-        <ProblemsPanel
-          findings={sortedModuleFindings}
-          selectedFindingId={selectedFinding?.id}
-          collapsed={problemsCollapsed}
-          onToggleCollapse={() => setProblemsCollapsed((c) => !c)}
-          onSelectFinding={handleSelectFindingAndSync}
         />
       }
     />
