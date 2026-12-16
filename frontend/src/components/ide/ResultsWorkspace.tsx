@@ -682,6 +682,10 @@ export const ResultsWorkspace: React.FC<Props> = ({
               fileContentCache={fileContentCache}
               onCacheFileContent={handleCacheFileContent}
               scrollPositionsRef={scrollPositionsRef}
+              onApproveAndApply={handleApproveAndApplyFix}
+              onUpdateStatus={handleUpdateFindingStatus}
+              onSubmitFeedback={handleSubmitFeedback}
+              onRevalidate={handleRevalidateRec}
             />
           )}
         </div>

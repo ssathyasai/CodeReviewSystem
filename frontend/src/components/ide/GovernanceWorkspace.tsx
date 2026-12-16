@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ShieldCheck, FileCode2, Activity } from 'lucide-react';
+import { ShieldCheck, FileCode2 } from 'lucide-react';
 import { ApiService } from '../../services/api';
 import type {
   AiReviewItem,
   Finding,
+  FindingStatus,
   GovernanceAuditEvent,
   Scan,
   ScanDirectoryInfo,
@@ -11,8 +12,8 @@ import type {
 import { getFindingModule } from '../../utils/findingHelpers';
 import { IdeWorkspaceShell } from './IdeWorkspaceShell';
 import { SourceCodeEditor } from './SourceCodeEditor';
+import { IssueDetailsPanel } from './IssueDetailsPanel';
 import { StatusBadge } from '../StatusBadge';
-import { SeverityBadge } from '../SeverityBadge';
 import type { FileContentCacheEntry } from './CodeReviewWorkspace';
 
 interface Props {
@@ -27,6 +28,10 @@ interface Props {
   fileContentCache: Record<string, FileContentCacheEntry>;
   onCacheFileContent: (path: string, entry: FileContentCacheEntry) => void;
   scrollPositionsRef: React.MutableRefObject<Record<string, number>>;
+  onApproveAndApply: (finding: Finding, rec?: AiReviewItem | null) => Promise<void>;
+  onUpdateStatus: (findingId: string, status: FindingStatus) => Promise<void>;
+  onSubmitFeedback: (findingId: string, reason: string) => Promise<void>;
+  onRevalidate: (recId: string) => Promise<void>;
 }
 
 function normalizePath(p?: string): string {
@@ -45,11 +50,16 @@ export const GovernanceWorkspace: React.FC<Props> = ({
   fileContentCache,
   onCacheFileContent,
   scrollPositionsRef,
+  onApproveAndApply,
+  onUpdateStatus,
+  onSubmitFeedback,
+  onRevalidate,
 }) => {
   const [runtimeEvents, setRuntimeEvents] = useState<GovernanceAuditEvent[]>([]);
   const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
   const [diffMode, setDiffMode] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
+  const [rightOpen, setRightOpen] = useState(true);
 
   const govFindings = useMemo(
     () => findings.filter((f) => getFindingModule(f) === 'LLM Governance'),
@@ -149,7 +159,9 @@ export const GovernanceWorkspace: React.FC<Props> = ({
   return (
     <IdeWorkspaceShell
       leftTitle="AI Files & Policies"
-      rightTitle="Governance Policy"
+      rightTitle="Governance Review"
+      rightOpen={rightOpen}
+      onToggleRight={() => setRightOpen((o) => !o)}
       leftPanel={
         <div className="h-full flex flex-col bg-[#F8FAFC] select-none overflow-y-auto">
           <div className="p-3 border-b border-[#E2E8F0] bg-white space-y-1.5">
@@ -231,55 +243,28 @@ export const GovernanceWorkspace: React.FC<Props> = ({
         />
       }
       rightPanel={
-        <div className="h-full overflow-y-auto bg-white p-4 space-y-4 text-[14px]">
-          <div className="p-2.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-xs space-y-1">
-            <div className="font-semibold text-[#0F172A]">Analysis Scope Distinction</div>
-            <div className="text-[#64748B]">
-              <strong>Source-Code Policy Analysis:</strong> Static inspection of repository prompts, keys, RAG queries, and model tool bindings.
-            </div>
-            <div className="text-[#64748B] flex items-center gap-1.5 pt-0.5">
-              <Activity className="w-3.5 h-3.5 text-[#2563EB]" />
-              <span>
-                <strong>Runtime Model Evaluations:</strong> {runtimeEvents.length} recorded guardrail evaluation(s)
-              </span>
-            </div>
-          </div>
-
-          {selectedFinding ? (
-            <div className="space-y-3">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <SeverityBadge severity={selectedFinding.severity} size="sm" />
-                  <StatusBadge status={selectedFinding.status} />
-                  <span className="font-mono text-xs text-[#64748B]">{selectedFinding.rule_id}</span>
-                </div>
-                <h4 className="text-[15px] font-semibold text-[#0F172A]">{selectedFinding.title}</h4>
-              </div>
-
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-wider text-[#64748B] mb-1">
-                  Explanation
-                </div>
-                <p className="text-[13.5px] text-[#0F172A] leading-relaxed">
-                  {selectedFinding.description}
-                </p>
-              </div>
-
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-wider text-[#64748B] mb-1">
-                  Recommendations
-                </div>
-                <p className="text-[13.5px] text-[#0F172A] leading-relaxed">
-                  {selectedFinding.remediation_guidance || 'Enforce server-side input sanitization and strict schema guardrails.'}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <p className="text-[13px] text-[#64748B]">
-              Select a governance finding marker in the source editor to view policy details.
-            </p>
-          )}
-        </div>
+        <IssueDetailsPanel
+          mode="governance"
+          selectedFilePath={selectedFilePath}
+          fileMeta={selectedMeta}
+          findingsInFile={findingsInFile}
+          allModuleFindings={govFindings}
+          selectedFinding={selectedFinding}
+          linkedReview={linkedReview}
+          diffMode={diffMode}
+          runtimeEventsCount={runtimeEvents.length}
+          onToggleDiffMode={() => setDiffMode((d) => !d)}
+          onSelectFinding={(f) => {
+            setSelectedFinding(f);
+            setDiffMode(false);
+            if (f.file_path) onSelectFile(normalizePath(f.file_path));
+          }}
+          onApproveAndApply={onApproveAndApply}
+          onUpdateStatus={onUpdateStatus}
+          onSubmitFeedback={onSubmitFeedback}
+          onRevalidate={onRevalidate}
+          onCollapsePanel={() => setRightOpen(false)}
+        />
       }
     />
   );
