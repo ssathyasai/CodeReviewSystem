@@ -238,14 +238,15 @@ async def upload_and_scan_zip(
         raise HTTPException(status_code=400, detail=f"Archive validation failed: {str(e)}")
 
     # Create scan record in database
+    clean_dast_url = dast_target_url.strip() if dast_target_url and dast_target_url.strip() else None
     config = ScanModulesConfig(
         sast=enable_sast,
         secret_scanning=enable_secrets,
         dependency_scanning=enable_dependencies,
-        dast=enable_dast,
+        dast=bool(enable_dast or clean_dast_url),
         llm_governance=enable_governance,
         ai_code_review=enable_ai_review,
-        dast_target_url=dast_target_url
+        dast_target_url=clean_dast_url
     )
 
     scan = Scan(
@@ -290,14 +291,15 @@ async def scan_github_repository(
     workspace_path = settings.WORKSPACES_DIR / scan_id
 
     # Create scan record in database
+    clean_dast_url = request.dast_target_url.strip() if request.dast_target_url and request.dast_target_url.strip() else None
     config = ScanModulesConfig(
         sast=request.enable_sast,
         secret_scanning=request.enable_secrets,
         dependency_scanning=request.enable_dependencies,
-        dast=request.enable_dast,
+        dast=bool(request.enable_dast or clean_dast_url),
         llm_governance=request.enable_governance,
         ai_code_review=request.enable_ai_review,
-        dast_target_url=request.dast_target_url
+        dast_target_url=clean_dast_url
     )
 
     scan = Scan(
@@ -1255,6 +1257,7 @@ async def trigger_dast_scan(
             "module_dast.status": dast_status,
             "module_dast.message": dast_res.reason or f"Spidered {dast_res.spider_endpoints_found} endpoints, {dast_res.total_alerts} alerts",
             "module_dast.elapsed_seconds": dast_res.scan_duration_seconds,
+            "dast_endpoints": [ep.model_dump() for ep in (dast_res.endpoints or [])],
         }},
     )
     RemediationService._recompute_scan_metrics(scan_id)
@@ -1271,11 +1274,13 @@ async def get_scan_dast_results(scan_id: str, current_user: Dict[str, Any] = Dep
     if not target:
         return {"status": ModuleStatusEnum.NOT_APPLICABLE.value, "message": "No authorized runtime DAST target configured for this scan."}
 
-    # Fetch DAST alerts from findings collection
+    # Fetch DAST alerts and spidered endpoints
     dast_findings = list(db.findings.find({"scan_id": scan_id, "scanner": "OWASP ZAP / DAST Engine"}))
     return {
         "target_url": target,
         "status": scan.get("module_dast", {}).get("status", ModuleStatusEnum.NOT_APPLICABLE.value),
+        "message": scan.get("module_dast", {}).get("message"),
+        "endpoints": scan.get("dast_endpoints", []),
         "alerts_count": len(dast_findings),
         "findings": dast_findings
     }

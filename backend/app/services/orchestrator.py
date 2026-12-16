@@ -269,6 +269,9 @@ class ScanOrchestrator:
                     dast_findings = DastEngine.convert_dast_alerts_to_findings(dast_result, scan_id)
                     all_findings.extend(dast_findings)
                     dast_mod_status = ModuleStatusEnum.ISSUES_FOUND if dast_findings else ModuleStatusEnum.COMPLETED
+                    cls._update_scan(scan_id, {
+                        "dast_endpoints": [ep.model_dump() for ep in (dast_result.endpoints or [])],
+                    })
                     cls._update_module_status(
                         scan_id,
                         "module_dast",
