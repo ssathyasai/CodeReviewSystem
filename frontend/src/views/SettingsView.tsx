@@ -36,6 +36,8 @@ export const SettingsView: React.FC<Props> = ({ user, onLogout }) => {
   const [ollamaModel, setOllamaModel] = useState('qwen2.5-coder:latest');
   const [maxUploadMb, setMaxUploadMb] = useState(50);
   const [allowDastLocal, setAllowDastLocal] = useState(true);
+  const [allowedProviders, setAllowedProviders] = useState('');
+  const [allowedModels, setAllowedModels] = useState('');
   const [configuredMap, setConfiguredMap] = useState<{ groq: boolean; openai: boolean; gemini: boolean }>({
     groq: false,
     openai: false,
@@ -59,6 +61,8 @@ export const SettingsView: React.FC<Props> = ({ user, onLogout }) => {
           if (data.ollama_model) setOllamaModel(data.ollama_model);
           if (data.max_upload_size_mb) setMaxUploadMb(data.max_upload_size_mb);
           if (data.dast_allow_local_targets !== undefined) setAllowDastLocal(data.dast_allow_local_targets);
+          if (Array.isArray(data.allowed_llm_providers)) setAllowedProviders(data.allowed_llm_providers.join(', '));
+          if (Array.isArray(data.allowed_llm_models)) setAllowedModels(data.allowed_llm_models.join(', '));
           setConfiguredMap({
             groq: Boolean(data.groq_configured),
             openai: Boolean(data.openai_configured),
@@ -83,6 +87,8 @@ export const SettingsView: React.FC<Props> = ({ user, onLogout }) => {
         ollama_model: ollamaModel,
         max_upload_size_mb: Number(maxUploadMb),
         dast_allow_local_targets: allowDastLocal,
+        allowed_llm_providers: allowedProviders.split(',').map((s) => s.trim()).filter(Boolean),
+        allowed_llm_models: allowedModels.split(',').map((s) => s.trim()).filter(Boolean),
       });
       setConfiguredMap((prev) => ({
         groq: prev.groq || Boolean(groqKey.trim()),
@@ -376,6 +382,32 @@ export const SettingsView: React.FC<Props> = ({ user, onLogout }) => {
                 checked={allowDastLocal}
                 onChange={(e) => setAllowDastLocal(e.target.checked)}
                 className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                Allowed LLM Providers (Policy)
+              </label>
+              <input
+                type="text"
+                value={allowedProviders}
+                onChange={(e) => setAllowedProviders(e.target.value)}
+                placeholder="Leave empty to allow any, or e.g. openai, anthropic, groq"
+                className="w-full px-3.5 py-2 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                Allowed LLM Models (Policy)
+              </label>
+              <input
+                type="text"
+                value={allowedModels}
+                onChange={(e) => setAllowedModels(e.target.value)}
+                placeholder="Leave empty to allow any, or e.g. gpt-4o-mini, claude-3-5-sonnet"
+                className="w-full px-3.5 py-2 text-xs bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
               />
             </div>
           </div>

@@ -39,7 +39,8 @@ class ReportGenerator:
         findings: List[Finding],
         dast_results: Optional[DastScanResult] = None,
         ai_review: Optional[AiReviewSummary] = None,
-        gov_risks: Optional[List[SourceCodeAiRisk]] = None
+        gov_risks: Optional[List[SourceCodeAiRisk]] = None,
+        governance_summary: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Generates unified security report data dictionary."""
         # Derive honest coverage notes from actual module statuses
@@ -65,6 +66,12 @@ class ReportGenerator:
         if scan.summary.risk_breakdown:
             coverage_notes.append(f"Risk Scoring Formula: {scan.summary.risk_breakdown.formula}")
 
+        resolved_gov_summary = governance_summary or scan.governance_summary or {}
+        gov_status_label = resolved_gov_summary.get("status_label") or getattr(scan.module_governance, "message", None) or "Not Run"
+        gov_files = resolved_gov_summary.get("files_scanned", getattr(scan.module_governance, "items_analyzed", 0))
+        gov_integrations = resolved_gov_summary.get("llm_integrations_detected", 0)
+        gov_risk_cnt = len(gov_risks or [])
+
         report = UnifiedSecurityReport(
             report_id=f"rep-{scan.id}",
             scan_id=scan.id,
@@ -75,10 +82,11 @@ class ReportGenerator:
             dast_results=dast_results,
             ai_review=ai_review,
             governance_risks=gov_risks or [],
+            governance_summary=resolved_gov_summary or None,
             compliance_matrix={
                 "OWASP Top 10 2021": f"{sum(1 for f in findings if 'A0' in str(f.cwe_ids))} Issues Flagged",
                 "CWE Top 25": f"{sum(1 for f in findings if any(cwe in ['CWE-89', 'CWE-78', 'CWE-79', 'CWE-502', 'CWE-22', 'CWE-798'] for cwe in f.cwe_ids))} Critical CWEs",
-                "LLM Guardrails / OWASP LLM Top 10": f"{len(gov_risks or [])} AI Security Findings ({getattr(scan.module_governance, 'status', 'PENDING')})",
+                "LLM Governance": f"{gov_status_label} ({gov_risk_cnt} risks, {gov_integrations} integrations, {gov_files} files)",
                 "DAST Dynamic Vulnerabilities": f"{len(dast_results.alerts) if dast_results else 0} Dynamic Alerts ({getattr(scan.module_dast, 'status', 'PENDING')})"
             },
             executive_summary=(
@@ -101,7 +109,8 @@ class ReportGenerator:
         dast_results: Optional[DastScanResult] = None,
         ai_review: Optional[AiReviewSummary] = None,
         gov_risks: Optional[List[SourceCodeAiRisk]] = None,
-        output_path: Optional[Path] = None
+        output_path: Optional[Path] = None,
+        governance_summary: Optional[Dict[str, Any]] = None,
     ) -> Path:
         """Generates a professional executive PDF report using ReportLab."""
         pdf_filename = f"security_report_{scan.id}.pdf"
@@ -277,7 +286,54 @@ class ReportGenerator:
 
         story.append(Spacer(1, 14))
 
-        # 6. DAST Dynamic Analysis Section
+        # 6. LLM Governance Security Analysis Section
+        resolved_gov = governance_summary or scan.governance_summary or {}
+        gov_files_cnt = resolved_gov.get("files_scanned", getattr(scan.module_governance, "items_analyzed", 0))
+        gov_int_cnt = resolved_gov.get("llm_integrations_detected", 0)
+        gov_risks_list = gov_risks or []
+        gov_label = (
+            resolved_gov.get("status_label")
+            or ("LLM Security Risks Detected" if gov_risks_list else ("No LLM Security Risks Detected" if gov_int_cnt > 0 else "No LLM Integration Detected"))
+        )
+        story.append(Paragraph("LLM Governance Analysis", h2_style))
+        story.append(Paragraph(
+            f"Status: <b>{xml_escape(str(gov_label))}</b> &bull; "
+            f"Files Scanned: <b>{gov_files_cnt}</b> &bull; "
+            f"LLM Integrations Detected: <b>{gov_int_cnt}</b> &bull; "
+            f"Security Risks Identified: <b>{len(gov_risks_list)}</b>",
+            body_style,
+        ))
+        story.append(Spacer(1, 6))
+        if gov_risks_list:
+            gov_data = [["Severity", "Vulnerability", "File & Line", "Description & Fix"]]
+            for gr in gov_risks_list[:20]:
+                v_name = xml_escape(str(gr.title or gr.risk_type or "LLM Risk"))
+                loc_str = xml_escape(f"{gr.file_path}:{gr.line_number}")
+                desc_fix = (
+                    f"{xml_escape(str(gr.explanation or ''))}<br/>"
+                    f"<b>Fix:</b> {xml_escape(str(gr.remediation or ''))}"
+                )
+                gov_data.append([
+                    xml_escape(str(gr.severity)),
+                    Paragraph(f"<b>{v_name}</b>", body_style),
+                    Paragraph(f"<code>{loc_str}</code>", code_style),
+                    Paragraph(desc_fix, body_style),
+                ])
+            gov_table = Table(gov_data, colWidths=[0.8 * inch, 1.8 * inch, 1.4 * inch, 3.0 * inch])
+            gov_table.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#F8FAFC")),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.HexColor("#0F172A")),
+                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, -1), 8),
+                ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+                ('TOPPADDING', (0, 0), (-1, -1), 4),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#E2E8F0")),
+            ]))
+            story.append(gov_table)
+            story.append(Spacer(1, 12))
+
+        # 7. DAST Dynamic Analysis Section
         if dast_results and dast_results.is_authorized:
             story.append(Paragraph("DAST Dynamic Security Analysis", h2_style))
             dast_summary = (

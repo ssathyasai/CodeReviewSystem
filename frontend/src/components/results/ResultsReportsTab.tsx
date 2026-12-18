@@ -59,14 +59,6 @@ export const ResultsReportsTab: React.FC<Props> = ({
       action: () => ApiService.downloadReportJson(scan.id, scan.project_name),
     },
     {
-      key: 'original-zip',
-      title: 'Download Original ZIP',
-      subtitle: 'Untouched original codebase archive preserved before any remediation.',
-      available: Boolean(artifacts?.original_zip_available),
-      icon: FolderArchive,
-      action: () => ApiService.downloadOriginalZip(scan.id, scan.project_name),
-    },
-    {
       key: 'modified-zip',
       title: 'Download Modified ZIP',
       subtitle: 'Isolated remediated workspace copy containing applied and verified fixes.',

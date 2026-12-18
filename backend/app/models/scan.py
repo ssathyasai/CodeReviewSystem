@@ -133,6 +133,7 @@ class Scan(BaseModel):
     module_dast: ModuleProgress = Field(default_factory=ModuleProgress)
     module_governance: ModuleProgress = Field(default_factory=ModuleProgress)
     module_ai_review: ModuleProgress = Field(default_factory=ModuleProgress)
+    governance_summary: Optional[Dict[str, Any]] = None
     
     # Analysis Metrics
     languages: List[LanguageStats] = Field(default_factory=list)

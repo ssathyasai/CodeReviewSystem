@@ -23,8 +23,6 @@ import { StatusBadge } from '../StatusBadge';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { useToast } from '../Toast';
 import {
-  formatDuration,
-  formatTimestamp,
   getFindingModule,
   normalizeWorkspacePath,
 } from '../../utils/findingHelpers';
@@ -348,11 +346,6 @@ export const ResultsWorkspace: React.FC<Props> = ({
     [moduleCounts, verifiedCount]
   );
 
-  const cov = scan.summary?.file_coverage;
-  const filesAnalyzed = cov?.successfully_analyzed_files ?? scan.summary?.files_analyzed ?? 0;
-  const totalDiscovered = cov?.total_discovered_files ?? filesAnalyzed;
-  const linesOfCode = cov?.lines_analyzed || scan.summary?.total_lines_of_code || 0;
-  const durationStr = formatDuration(scan.summary?.scan_duration_seconds);
   const recommendations = useMemo(() => aiReviews?.recommendations || [], [aiReviews]);
 
   const isIdeModule =
@@ -381,42 +374,6 @@ export const ResultsWorkspace: React.FC<Props> = ({
           </div>
 
           <StatusBadge status={scan.status} size="sm" />
-
-          <div className="hidden sm:flex items-center gap-2 text-xs text-[#64748B] border-l border-[#E2E8F0] pl-3 flex-wrap">
-            <span>
-              Languages:{' '}
-              <strong className="font-medium text-[#0F172A]">
-                {scan.languages?.length
-                  ? scan.languages
-                      .slice(0, 3)
-                      .map((l) => l.language)
-                      .join(', ')
-                  : 'None'}
-              </strong>
-            </span>
-            <span>&bull;</span>
-            <span>
-              Files:{' '}
-              <strong className="font-mono font-medium text-[#0F172A]">
-                {filesAnalyzed}/{totalDiscovered}
-              </strong>
-            </span>
-            <span>&bull;</span>
-            <span>
-              LOC:{' '}
-              <strong className="font-mono font-medium text-[#0F172A]">
-                {linesOfCode.toLocaleString()}
-              </strong>
-            </span>
-            <span>&bull;</span>
-            <span>
-              Duration: <strong className="font-mono font-medium text-[#0F172A]">{durationStr}</strong>
-            </span>
-            <span className="hidden xl:inline">&bull;</span>
-            <span className="hidden xl:inline">
-              {formatTimestamp(scan.completed_at || scan.created_at)}
-            </span>
-          </div>
         </div>
 
         {/* Right Header Actions: Rescan | Export Report | Download Code */}
@@ -512,25 +469,6 @@ export const ResultsWorkspace: React.FC<Props> = ({
                 role="menu"
                 className="absolute right-0 mt-1 w-52 bg-white border border-[#E2E8F0] rounded-md shadow-lg py-1 z-50 text-xs"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={artifacts ? !artifacts.original_zip_available : false}
-                  onClick={async () => {
-                    setDownloadMenuOpen(false);
-                    try {
-                      await ApiService.downloadOriginalZip(scan.id, scan.project_name);
-                      showToast('success', 'Original ZIP downloaded');
-                    } catch (err: any) {
-                      showToast('error', 'Download failed', err.response?.data?.detail || err.message);
-                    }
-                  }}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-left text-[#0F172A] hover:bg-[#F8FAFC] disabled:opacity-40 cursor-pointer"
-                >
-                  <FolderArchive className="w-3.5 h-3.5 text-[#64748B]" />
-                  <span>Original Repository ZIP</span>
-                </button>
-
                 <button
                   type="button"
                   role="menuitem"

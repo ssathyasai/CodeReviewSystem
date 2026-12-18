@@ -505,6 +505,15 @@ export const IssueDetailsPanel: React.FC<Props> = ({
                   {suggestedCodeText}
                 </pre>
               </section>
+            ) : selectedFinding.remediation_guidance ? (
+              <section className="space-y-1.5">
+                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                  Recommended Fix
+                </h4>
+                <p className="text-[13.5px] text-[#0F172A] leading-relaxed">
+                  {selectedFinding.remediation_guidance}
+                </p>
+              </section>
             ) : (
               <p className="text-[13px] text-[#64748B] leading-relaxed">
                 {unavailabilityExplanation}

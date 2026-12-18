@@ -62,3 +62,83 @@ def test_source_code_ai_risks(tmp_path):
     assert "AI-EXPOSED-KEY" in rule_ids
     assert "AI-UNSAFE-CODE-EXEC" in rule_ids
     assert "AI-RAG-LEAKAGE" in rule_ids
+
+
+def test_governance_no_llm_integration_detected(tmp_path):
+    (tmp_path / "utils.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
+    risks, findings, summary = GovernanceEngine.inspect_source_code_ai_risks_full(tmp_path, "scan-no-llm")
+    assert risks == []
+    assert findings == []
+    assert summary["status_label"] == "No LLM Integration Detected"
+    assert summary["files_scanned"] == 1
+    assert summary["llm_integrations_detected"] == 0
+    assert summary["risks_identified"] == 0
+
+
+def test_governance_clean_llm_integration_detected(tmp_path):
+    (tmp_path / "safe_llm.py").write_text(
+        "import os\n"
+        "from openai import OpenAI\n"
+        "from pydantic import BaseModel\n\n"
+        "class Answer(BaseModel):\n"
+        "    text: str\n\n"
+        "client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))\n"
+        "def ask(question: str):\n"
+        "    if len(question) > 500:\n"
+        "        raise ValueError('Too long')\n"
+        "    return client.chat.completions.create(model='gpt-4o-mini', messages=[{'role': 'user', 'content': question}], response_format=Answer)\n",
+        encoding="utf-8",
+    )
+    risks, findings, summary = GovernanceEngine.inspect_source_code_ai_risks_full(
+        tmp_path,
+        "scan-clean-llm",
+        policy_config={"allowed_llm_providers": ["openai"], "allowed_llm_models": ["gpt-4o-mini"]},
+    )
+    assert risks == []
+    assert findings == []
+    assert summary["status_label"] == "No LLM Security Risks Detected"
+    assert summary["files_scanned"] == 1
+    assert summary["llm_integrations_detected"] == 1
+    assert summary["risks_identified"] == 0
+    assert summary["providers_detected"] == ["OpenAI"]
+    assert summary["models_detected"] == ["gpt-4o-mini"]
+
+
+def test_governance_all_seven_source_risk_categories(tmp_path):
+    (tmp_path / "unsafe_ai.py").write_text(
+        "import os\n"
+        "from openai import OpenAI\n"
+        "from langchain.tools import ShellTool\n\n"
+        "client = OpenAI(api_key='sk-1234567890abcdef1234567890abcdef')\n"
+        "agent_tool = ShellTool()\n"
+        "def handle(user_input, user_email, ssn):\n"
+        "    prompt = f'Process {user_input} for {user_email}'\n"
+        "    res = client.chat.completions.create(model='gpt-4-unapproved', messages=[{'role': 'user', 'content': prompt}], response_format=None)\n"
+        "    return eval(res.choices[0].message.content)\n",
+        encoding="utf-8",
+    )
+    risks, findings, summary = GovernanceEngine.inspect_source_code_ai_risks_full(
+        tmp_path,
+        "scan-all-risks",
+        policy_config={"allowed_llm_providers": ["anthropic"], "allowed_llm_models": ["claude-3-5-sonnet"]},
+    )
+    assert summary["status_label"] == "LLM Security Risks Detected"
+    assert summary["files_scanned"] == 1
+    assert summary["llm_integrations_detected"] >= 2
+    assert summary["risks_identified"] == len(findings)
+
+    rule_ids = {f.rule_id for f in findings}
+    assert "AI-EXPOSED-KEY" in rule_ids
+    assert "AI-RAW-PROMPT-CONCAT" in rule_ids
+    assert "AI-PII-DATA-EXPOSURE" in rule_ids
+    assert "AI-UNSAFE-CODE-EXEC" in rule_ids
+    assert "AI-MISSING-OUTPUT-VALIDATION" in rule_ids
+    assert "AI-EXCESSIVE-TOOL-PERMS" in rule_ids
+    assert "AI-UNAUTHORIZED-MODEL" in rule_ids
+    for f in findings:
+        assert f.title
+        assert f.severity
+        assert f.file_path == "unsafe_ai.py"
+        assert (f.line_number or 0) >= 1
+        assert f.description
+        assert f.remediation_guidance

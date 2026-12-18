@@ -123,9 +123,14 @@ export const OverviewTab: React.FC<Props> = ({
         moduleId: 'governance' as WorkspaceModuleId,
         name: 'LLM Governance',
         status: scan.module_governance?.status || 'NOT_APPLICABLE',
-        note: scan.module_governance?.message || '',
+        note: scan.governance_summary?.status_label || scan.module_governance?.message || '',
         findingsCount: countByMod['LLM Governance'],
-        coverage: govAnalyzed > 0 ? `${govAnalyzed} file(s)` : '0 files',
+        coverage:
+          scan.governance_summary
+            ? `${scan.governance_summary.llm_integrations_detected} LLM(s) / ${scan.governance_summary.files_scanned} files`
+            : govAnalyzed > 0
+            ? `${govAnalyzed} file(s)`
+            : '0 files',
       },
     ];
   }, [scan, findings, eligibleFiles, analyzedFiles]);

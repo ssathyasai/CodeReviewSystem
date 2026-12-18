@@ -75,6 +75,8 @@ class GovernanceEvaluationResult(BaseModel):
 
 
 class SourceCodeAiRisk(BaseModel):
+    rule_id: Optional[str] = None
+    title: Optional[str] = None
     file_path: str
     line_number: int
     risk_type: str
@@ -82,6 +84,24 @@ class SourceCodeAiRisk(BaseModel):
     evidence: str
     explanation: str
     remediation: str
+
+
+class GovernanceIntegrationMatch(BaseModel):
+    provider: str
+    file_path: str
+    line_number: int
+    evidence: str
+    models_detected: List[str] = Field(default_factory=list)
+
+
+class GovernanceSourceSummary(BaseModel):
+    status_label: str  # "No LLM Integration Detected" | "No LLM Security Risks Detected" | "LLM Security Risks Detected"
+    files_scanned: int = 0
+    llm_integrations_detected: int = 0
+    risks_identified: int = 0
+    integrations: List[GovernanceIntegrationMatch] = Field(default_factory=list)
+    providers_detected: List[str] = Field(default_factory=list)
+    models_detected: List[str] = Field(default_factory=list)
 
 
 class GovernanceAuditEvent(BaseModel):

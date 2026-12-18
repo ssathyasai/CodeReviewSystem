@@ -135,12 +135,31 @@ export interface Scan {
   module_dast: ModuleProgress;
   module_governance: ModuleProgress;
   module_ai_review: ModuleProgress;
+  governance_summary?: GovernanceSourceSummary;
   languages: LanguageStats[];
   summary: ScanSummary;
   logs: string[];
   created_at: string;
   started_at?: string;
   completed_at?: string;
+}
+
+export interface GovernanceIntegrationMatch {
+  provider: string;
+  file_path: string;
+  line_number: number;
+  evidence: string;
+  models_detected: string[];
+}
+
+export interface GovernanceSourceSummary {
+  status_label: 'No LLM Integration Detected' | 'No LLM Security Risks Detected' | 'LLM Security Risks Detected' | string;
+  files_scanned: number;
+  llm_integrations_detected: number;
+  risks_identified: number;
+  integrations: GovernanceIntegrationMatch[];
+  providers_detected: string[];
+  models_detected: string[];
 }
 
 export type ValidationStatus = 'VALIDATED' | 'UNVERIFIED' | 'REJECTED' | 'MANUAL_REVIEW_REQUIRED';

@@ -1433,16 +1433,38 @@ async def get_scan_report(
             pass
 
     scan_obj = Scan(**scan_doc)
+    gov_summary = scan_doc.get("governance_summary")
+    from backend.app.models.governance import SourceCodeAiRisk
+
+    gov_risks = [
+        SourceCodeAiRisk(
+            rule_id=f.rule_id,
+            title=f.title,
+            file_path=f.file_path or "Unknown",
+            line_number=f.line_number or 1,
+            risk_type=f.category,
+            severity=f.severity if isinstance(f.severity, str) else f.severity.value,
+            evidence=f.code_snippet or "",
+            explanation=f.description,
+            remediation=f.remediation_guidance or "",
+        )
+        for f in findings
+        if f.scanner == "LLM Governance" or f.category == "AI_SECURITY"
+    ]
 
     if format == "pdf":
-        pdf_path = ReportGenerator.generate_pdf_report(scan_obj, findings, None, ai_review, None)
+        pdf_path = ReportGenerator.generate_pdf_report(
+            scan_obj, findings, None, ai_review, gov_risks, governance_summary=gov_summary
+        )
         return FileResponse(
             str(pdf_path),
             media_type="application/pdf",
             filename=f"Security_Report_{scan_obj.project_name}_{scan_id}.pdf"
         )
     else:
-        report_data = ReportGenerator.generate_json_report(scan_obj, findings, None, ai_review, None)
+        report_data = ReportGenerator.generate_json_report(
+            scan_obj, findings, None, ai_review, gov_risks, governance_summary=gov_summary
+        )
         return report_data
 
 
@@ -1459,6 +1481,8 @@ class SystemSettingsUpdate(BaseModel):
     gemini_api_key: Optional[str] = None
     max_upload_size_mb: Optional[int] = None
     dast_allow_local_targets: Optional[bool] = None
+    allowed_llm_providers: Optional[List[str]] = None
+    allowed_llm_models: Optional[List[str]] = None
 
 
 def _get_user_settings_doc(user_id: str) -> Dict[str, Any]:
@@ -1479,6 +1503,8 @@ async def get_system_settings(current_user: Dict[str, Any] = Depends(get_current
         "gemini_configured": bool(cfg.get("gemini_api_key") or settings.GEMINI_API_KEY),
         "max_upload_size_mb": cfg.get("max_upload_size_mb", settings.MAX_UPLOAD_SIZE_MB),
         "dast_allow_local_targets": cfg.get("dast_allow_local_targets", settings.DAST_ALLOW_LOCAL_TARGETS),
+        "allowed_llm_providers": cfg.get("allowed_llm_providers", settings.GOVERNANCE_ALLOWED_LLM_PROVIDERS),
+        "allowed_llm_models": cfg.get("allowed_llm_models", settings.GOVERNANCE_ALLOWED_LLM_MODELS),
     }
 
 
@@ -1509,6 +1535,10 @@ async def update_system_settings(
         updates["max_upload_size_mb"] = payload.max_upload_size_mb
     if payload.dast_allow_local_targets is not None:
         updates["dast_allow_local_targets"] = payload.dast_allow_local_targets
+    if payload.allowed_llm_providers is not None:
+        updates["allowed_llm_providers"] = [p.strip().lower() for p in payload.allowed_llm_providers if p.strip()]
+    if payload.allowed_llm_models is not None:
+        updates["allowed_llm_models"] = [m.strip().lower() for m in payload.allowed_llm_models if m.strip()]
 
     if existing:
         db.user_settings.update_one({"user_id": user_id}, {"$set": updates})

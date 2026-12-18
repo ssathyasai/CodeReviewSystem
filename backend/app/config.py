@@ -73,6 +73,12 @@ class Settings(BaseModel):
     OLLAMA_URL: str = get_env_str("OLLAMA_URL", "http://localhost:11434")
     OLLAMA_MODEL: str = get_env_str("OLLAMA_MODEL", "qwen2.5-coder:latest")
     OPENAI_MODEL: str = get_env_str("OPENAI_MODEL", "gpt-4o-mini")
+    GOVERNANCE_ALLOWED_LLM_PROVIDERS: list[str] = [
+        p.strip().lower() for p in os.getenv("GOVERNANCE_ALLOWED_LLM_PROVIDERS", "").split(",") if p.strip()
+    ]
+    GOVERNANCE_ALLOWED_LLM_MODELS: list[str] = [
+        m.strip().lower() for m in os.getenv("GOVERNANCE_ALLOWED_LLM_MODELS", "").split(",") if m.strip()
+    ]
     
     # GitHub Integration
     GITHUB_TOKEN: str = get_env_str("GITHUB_TOKEN", "")

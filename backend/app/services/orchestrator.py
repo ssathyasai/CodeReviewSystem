@@ -101,10 +101,29 @@ class ScanOrchestrator:
                 "module_governance.message": "Inspecting AI integrations and prompt security..." if enable_governance else "Skipped by scan configuration.",
             })
 
-            async def _noop_gov():
-                return [], [], 0
+            user_policy_cfg: Dict[str, Any] = {}
+            if owner_id:
+                try:
+                    u_settings = db.user_settings.find_one({"user_id": owner_id}) or {}
+                    user_policy_cfg = {
+                        "allowed_llm_providers": u_settings.get("allowed_llm_providers") or [],
+                        "allowed_llm_models": u_settings.get("allowed_llm_models") or [],
+                    }
+                except Exception:
+                    user_policy_cfg = {}
 
-            (languages, lang_meta), (sast_findings, sast_coverage, module_meta), (gov_risks, gov_findings, gov_files_checked) = await asyncio.gather(
+            async def _noop_gov():
+                return [], [], {
+                    "status_label": "Skipped",
+                    "files_scanned": 0,
+                    "llm_integrations_detected": 0,
+                    "risks_identified": 0,
+                    "integrations": [],
+                    "providers_detected": [],
+                    "models_detected": [],
+                }
+
+            (languages, lang_meta), (sast_findings, sast_coverage, module_meta), (gov_risks, gov_findings, gov_summary) = await asyncio.gather(
                 asyncio.to_thread(LanguageDetector.analyze_workspace, workspace_path),
                 asyncio.to_thread(
                     SastEngine.run_sast_with_coverage,
@@ -114,10 +133,17 @@ class ScanOrchestrator:
                     enable_secrets,
                     enable_deps,
                 ),
-                asyncio.to_thread(GovernanceEngine.inspect_source_code_ai_risks_with_stats, workspace_path, scan_id)
+                asyncio.to_thread(
+                    GovernanceEngine.inspect_source_code_ai_risks_full,
+                    workspace_path,
+                    scan_id,
+                    user_policy_cfg,
+                )
                 if enable_governance
                 else _noop_gov(),
             )
+            gov_files_checked = int(gov_summary.get("files_scanned", 0))
+            gov_integrations_count = int(gov_summary.get("llm_integrations_detected", 0))
 
             all_findings: List[Finding] = []
             all_findings.extend(sast_findings)
@@ -161,12 +187,12 @@ class ScanOrchestrator:
 
             if not enable_governance:
                 gov_status, gov_msg = ModuleStatusEnum.SKIPPED.value, "Skipped by scan configuration."
-            elif gov_files_checked == 0:
-                gov_status, gov_msg = ModuleStatusEnum.NOT_APPLICABLE.value, "No supported source files for LLM governance inspection."
+            elif gov_integrations_count == 0 and len(gov_findings) == 0:
+                gov_status, gov_msg = ModuleStatusEnum.NOT_APPLICABLE.value, "No LLM Integration Detected"
             elif len(gov_findings) > 0:
-                gov_status, gov_msg = ModuleStatusEnum.ISSUES_FOUND.value, f"Found {len(gov_findings)} AI/LLM governance risks."
+                gov_status, gov_msg = ModuleStatusEnum.ISSUES_FOUND.value, "LLM Security Risks Detected"
             else:
-                gov_status, gov_msg = ModuleStatusEnum.COMPLETED.value, f"Inspected {gov_files_checked} source files with 0 AI risks."
+                gov_status, gov_msg = ModuleStatusEnum.COMPLETED.value, "No LLM Security Risks Detected"
 
             cls._update_scan(scan_id, {
                 "languages": [l.model_dump() for l in languages],
@@ -189,6 +215,7 @@ class ScanOrchestrator:
                 "module_governance.message": gov_msg,
                 "module_governance.elapsed_seconds": static_elapsed,
                 "module_governance.items_analyzed": gov_files_checked,
+                "governance_summary": gov_summary,
                 "module_ai_review.status": ModuleStatusEnum.RUNNING.value if enable_ai_review else ModuleStatusEnum.SKIPPED.value,
                 "module_ai_review.message": "Generating code explanations & suggested patches..." if enable_ai_review else "Skipped by scan configuration.",
             })
