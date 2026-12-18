@@ -126,7 +126,11 @@ class DastEngine:
         headers_found: Dict[str, str] = {}
         missing_headers: List[str] = []
 
-        async with httpx.AsyncClient(timeout=10.0, verify=False, follow_redirects=True) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(4.0, connect=2.5),
+            verify=False,
+            follow_redirects=True,
+        ) as client:
             # 1. Base check
             try:
                 base_resp = await client.get(target_url)
@@ -200,24 +204,23 @@ class DastEngine:
                     scan_duration_seconds=round(time.time() - start_time, 2)
                 )
 
-            # 2. Spider & Probe Common Paths
-            for path in COMMON_PROBE_PATHS[1:]:
+            # 2. Spider & Probe Common Paths concurrently
+            async def _probe_common_path(path: str):
                 probe_url = urljoin(target_url, path)
                 try:
                     p_resp = await client.get(probe_url)
                     if p_resp.status_code in [200, 204, 301, 302, 401, 403]:
-                        endpoints.append(DastEndpoint(
+                        ep_obj = DastEndpoint(
                             url=probe_url,
                             method="GET",
                             status_code=p_resp.status_code,
                             response_time_ms=round(p_resp.elapsed.total_seconds() * 1000, 1)
-                        ))
-
-                        # Check for exposed sensitive files
+                        )
+                        exposed_alert = None
                         if path in ["/.env", "/.git/config"] and p_resp.status_code == 200:
                             content_sample = p_resp.text[:100]
                             if "=" in content_sample or "[core]" in content_sample:
-                                alerts.append(DastAlert(
+                                exposed_alert = DastAlert(
                                     id=f"DAST-EXPOSURE-{uuid.uuid4().hex[:6]}",
                                     plugin_id="10045",
                                     alert_name=f"Exposed Sensitive File: {path}",
@@ -228,9 +231,18 @@ class DastEngine:
                                     description=f"Sensitive repository/configuration file {path} is publicly accessible via web root.",
                                     solution="Restrict access to hidden files (.env, .git) in web server routing rules.",
                                     cwe_id="CWE-538"
-                                ))
+                                )
+                        return ep_obj, exposed_alert
                 except Exception:
                     pass
+                return None, None
+
+            path_results = await asyncio.gather(*[_probe_common_path(p) for p in COMMON_PROBE_PATHS[1:]])
+            for ep_obj, exposed_alert in path_results:
+                if ep_obj:
+                    endpoints.append(ep_obj)
+                if exposed_alert:
+                    alerts.append(exposed_alert)
 
             # 3. Active Safe Security Probes (Reflected XSS, SQLi, Auth Bypass, Error Disclosures)
             xss_test_payload = "<xssTest123>"
@@ -332,15 +344,16 @@ class DastEngine:
                     except Exception:
                         pass
 
-            # 4. Active Authentication Bypass & Broken Access Control Probes
+            # 4. Active Authentication Bypass & Broken Access Control Probes concurrently
             admin_test_paths = ["/admin", "/api/admin", "/dashboard", "/api/v1/admin"]
-            for a_path in admin_test_paths:
+
+            async def _probe_admin_path(a_path: str) -> List[DastAlert]:
+                found: List[DastAlert] = []
                 target_admin_url = urljoin(target_url, a_path)
                 try:
-                    # Normal unauthenticated request
                     norm_resp = await client.get(target_admin_url)
                     if norm_resp.status_code == 200 and ("admin" in norm_resp.text.lower() or "dashboard" in norm_resp.text.lower()):
-                        alerts.append(DastAlert(
+                        found.append(DastAlert(
                             id=f"DAST-UNAUTH-ADMIN-{uuid.uuid4().hex[:6]}",
                             plugin_id="10051",
                             alert_name=f"Broken Access Control: Unauthenticated Admin Endpoint {a_path}",
@@ -352,7 +365,6 @@ class DastEngine:
                             cwe_id="CWE-284"
                         ))
 
-                    # Header-based authentication bypass check (X-Original-URL, X-Forwarded-For)
                     bypass_headers = {
                         "X-Forwarded-For": "127.0.0.1",
                         "X-Original-URL": a_path,
@@ -360,7 +372,7 @@ class DastEngine:
                     }
                     bypass_resp = await client.get(target_admin_url, headers=bypass_headers)
                     if norm_resp.status_code in [401, 403] and bypass_resp.status_code == 200:
-                        alerts.append(DastAlert(
+                        found.append(DastAlert(
                             id=f"DAST-AUTH-BYPASS-{uuid.uuid4().hex[:6]}",
                             plugin_id="10052",
                             alert_name=f"Authentication Bypass via Header Spoofing on {a_path}",
@@ -373,6 +385,11 @@ class DastEngine:
                         ))
                 except Exception:
                     pass
+                return found
+
+            admin_results = await asyncio.gather(*[_probe_admin_path(p) for p in admin_test_paths])
+            for found_list in admin_results:
+                alerts.extend(found_list)
 
         # Compute stats
         high_cnt = sum(1 for a in alerts if a.risk == DastRiskLevel.HIGH)

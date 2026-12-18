@@ -45,7 +45,7 @@ def _load_or_create_auth_secret() -> str:
 class Settings(BaseModel):
     APP_NAME: str = "AI Code Review & Quality Assurance System"
     APP_VERSION: str = "2.0.0"
-    DEBUG: bool = os.getenv("DEBUG", "true").lower() == "true"
+    DEBUG: bool = os.getenv("DEBUG", "false" if os.getenv("RENDER") else "true").lower() == "true"
     
     # Server
     HOST: str = get_env_str("HOST", "0.0.0.0")
