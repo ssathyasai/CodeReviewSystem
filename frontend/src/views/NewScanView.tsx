@@ -41,6 +41,7 @@ export const NewScanView: React.FC<Props> = ({
   const [repoUrl, setRepoUrl] = useState('');
   const [branch, setBranch] = useState('main');
   const [authToken, setAuthToken] = useState('');
+  const [dastTargetUrl, setDastTargetUrl] = useState('');
 
   // Scan & Pipeline State
   const [currentScanId, setCurrentScanId] = useState<string | null>(activeScanId || null);
@@ -199,6 +200,7 @@ export const NewScanView: React.FC<Props> = ({
         if (!selectedFile) {
           throw new Error('Please select a project ZIP archive first.');
         }
+        const trimmedTarget = dastTargetUrl.trim();
         const formData = new FormData();
         formData.append('file', selectedFile);
         if (projectName) formData.append('project_name', projectName);
@@ -207,7 +209,8 @@ export const NewScanView: React.FC<Props> = ({
         formData.append('enable_dependencies', 'true');
         formData.append('enable_governance', 'true');
         formData.append('enable_ai_review', 'true');
-        formData.append('enable_dast', 'false');
+        formData.append('enable_dast', trimmedTarget ? 'true' : 'false');
+        if (trimmedTarget) formData.append('dast_target_url', trimmedTarget);
 
         const res = await ApiService.uploadZip(formData);
         createdScanId = res.scan_id;
@@ -215,6 +218,7 @@ export const NewScanView: React.FC<Props> = ({
         if (!repoUrl) {
           throw new Error('Please enter a valid GitHub repository URL.');
         }
+        const trimmedTarget = dastTargetUrl.trim();
         const res = await ApiService.scanGitHub({
           repo_url: repoUrl.trim(),
           branch: branch?.trim() || undefined,
@@ -224,7 +228,8 @@ export const NewScanView: React.FC<Props> = ({
           enable_dependencies: true,
           enable_governance: true,
           enable_ai_review: true,
-          enable_dast: false,
+          enable_dast: Boolean(trimmedTarget),
+          dast_target_url: trimmedTarget || undefined,
         });
         createdScanId = res.scan_id;
       }
@@ -500,6 +505,19 @@ export const NewScanView: React.FC<Props> = ({
             </div>
           </div>
         )}
+
+        <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2.5">
+          <label className="text-xs font-bold text-slate-700 uppercase tracking-wider shrink-0">
+            Live URL (Optional for DAST)
+          </label>
+          <input
+            type="url"
+            value={dastTargetUrl}
+            onChange={(e) => setDastTargetUrl(e.target.value)}
+            placeholder="http://localhost:8000 or https://example.com"
+            className="flex-1 px-3.5 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+          />
+        </div>
 
         <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
           <p className="text-xs text-slate-400">
