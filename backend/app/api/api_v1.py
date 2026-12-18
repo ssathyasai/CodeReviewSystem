@@ -554,8 +554,10 @@ async def get_scan_directory(scan_id: str, current_user: Dict[str, Any] = Depend
     """
     scan = _get_owned_scan_or_404(scan_id, current_user["id"])
 
-    workspace_str = scan.get("workspace_path")
-    workspace_path = Path(workspace_str) if workspace_str else None
+    workspace_path = RemediationService.resolve_or_restore_workspace(scan, scan_id)
+    if not workspace_path:
+        ws_str = scan.get("workspace_path")
+        workspace_path = Path(ws_str) if ws_str else None
 
     # Fetch findings to annotate files with issue counts
     findings = list(db.findings.find({"scan_id": scan_id}))
@@ -728,11 +730,11 @@ async def get_scan_file_content(
     """Retrieves safe file content from the scan workspace for preview."""
     scan = _get_owned_scan_or_404(scan_id, current_user["id"])
 
-    workspace_str = scan.get("workspace_path")
-    if not workspace_str:
-        raise HTTPException(status_code=404, detail="Workspace not available.")
+    resolved_ws = RemediationService.resolve_or_restore_workspace(scan, scan_id)
+    if not resolved_ws:
+        raise HTTPException(status_code=404, detail="Workspace not available on disk. Run Rescan to restore source files.")
 
-    workspace_path = Path(workspace_str).resolve()
+    workspace_path = resolved_ws.resolve()
     target_file = (workspace_path / file_path.lstrip("/\\")).resolve()
 
     try:
@@ -1238,8 +1240,8 @@ async def download_remediated_zip(scan_id: str, current_user: Dict[str, Any] = D
 async def get_scan_artifacts(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Reports exact availability of downloadable artifacts for a scan."""
     scan = _get_owned_scan_or_404(scan_id, current_user["id"])
-    orig_ws = scan.get("workspace_path")
-    orig_exists = bool(orig_ws and Path(orig_ws).exists() and any(Path(orig_ws).iterdir()))
+    orig_ws_path = RemediationService.resolve_or_restore_workspace(scan, scan_id)
+    orig_exists = bool(orig_ws_path and orig_ws_path.exists() and any(orig_ws_path.iterdir()))
     rem_zip = settings.REPORTS_DIR / f"{scan_id}_remediated.zip"
     rem_ws = scan.get("remediated_workspace_path")
     rem_exists = bool(rem_zip.exists() or (rem_ws and Path(rem_ws).exists() and any(Path(rem_ws).iterdir())))
@@ -1267,12 +1269,12 @@ async def get_scan_artifacts(scan_id: str, current_user: Dict[str, Any] = Depend
 async def download_original_zip(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Downloads an archive of the untouched original repository workspace."""
     scan = _get_owned_scan_or_404(scan_id, current_user["id"])
-    orig_ws_str = scan.get("workspace_path")
-    if not orig_ws_str or not Path(orig_ws_str).exists():
+    orig_ws_path = RemediationService.resolve_or_restore_workspace(scan, scan_id)
+    if not orig_ws_path or not orig_ws_path.exists():
         raise HTTPException(status_code=404, detail="Original workspace files are not available.")
 
     orig_zip = settings.REPORTS_DIR / f"{scan_id}_original.zip"
-    RemediationService.package_workspace_zip(Path(orig_ws_str), orig_zip)
+    RemediationService.package_workspace_zip(orig_ws_path, orig_zip)
     if not orig_zip.exists():
         raise HTTPException(status_code=500, detail="Failed to package original workspace archive.")
 

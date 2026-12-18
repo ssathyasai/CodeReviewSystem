@@ -97,6 +97,7 @@ def test_zero_fixes_applied_when_none_approved(tmp_path):
         _cleanup_scan(scan_id)
 
 
+
 def test_partial_remediation_and_original_preservation_and_rollback():
     scan_id = f"scan-part-{uuid.uuid4().hex[:6]}"
     ws = settings.WORKSPACES_DIR / scan_id
@@ -176,6 +177,7 @@ def test_partial_remediation_and_original_preservation_and_rollback():
         _cleanup_scan(scan_id)
 
 
+
 def test_failed_remediation_when_patch_cannot_apply():
     scan_id = f"scan-failrem-{uuid.uuid4().hex[:6]}"
     ws = settings.WORKSPACES_DIR / scan_id
@@ -213,6 +215,7 @@ def test_failed_remediation_when_patch_cannot_apply():
         assert f_doc["status"] == FindingStatusEnum.FAILED.value
     finally:
         _cleanup_scan(scan_id)
+
 
 
 def test_failed_verification_marks_finding_failed():
@@ -256,6 +259,7 @@ def test_failed_verification_marks_finding_failed():
         assert res["risk_score"] == 25.0
     finally:
         _cleanup_scan(scan_id)
+
 
 
 @pytest.mark.anyio
@@ -305,6 +309,7 @@ async def test_skipped_modules_and_file_coverage_reporting():
         assert scan["summary"]["risk_score"] > 0.0
     finally:
         _cleanup_scan(scan_id)
+
 
 
 def test_verification_detects_newly_introduced_issues():
@@ -360,3 +365,49 @@ def test_verification_detects_newly_introduced_issues():
         assert res["risk_score"] == 10.0
     finally:
         _cleanup_scan(scan_id)
+
+
+def test_workspace_restore_from_saved_zip_when_original_dir_missing():
+    import zipfile
+
+    scan_id = f"scan-rst-{uuid.uuid4().hex[:6]}"
+    zip_path = settings.UPLOADS_DIR / f"{scan_id}_sample.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("main.py", "AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'\n")
+
+    db.scans.insert_one({
+        "id": scan_id,
+        "scan_id": scan_id,
+        "project_name": "RestoreZipRepo",
+        "input_type": "ZIP",
+        "source_identifier": "sample.zip",
+        "workspace_path": "/nonexistent/remote/workspace",
+        "status": "COMPLETED",
+        "summary": {"total_findings": 1, "critical": 1, "risk_score": 25.0},
+    })
+    db.findings.insert_one({
+        "id": "f-rst-1",
+        "scan_id": scan_id,
+        "title": "AWS Key",
+        "severity": "CRITICAL",
+        "scanner": "Gitleaks Secret Scanner",
+        "rule_id": "GITLEAKS-AWS-KEY",
+        "file_path": "main.py",
+        "line_number": 1,
+        "code_snippet": "AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'",
+        "status": FindingStatusEnum.APPROVED.value,
+    })
+
+    try:
+        res = RemediationService.apply_all_fixes(scan_id, verifier=lambda _p, _s, _c: [])
+        assert res["success"] is True
+        assert "f-rst-1" in res["verified_finding_ids"]
+        restored_ws = settings.WORKSPACES_DIR / scan_id
+        assert restored_ws.exists()
+        rem_ws = settings.WORKSPACES_DIR / f"{scan_id}_remediated"
+        assert "os.getenv('AWS_ACCESS_KEY_ID', '')" in (rem_ws / "main.py").read_text(encoding="utf-8")
+    finally:
+        if zip_path.exists():
+            zip_path.unlink()
+        _cleanup_scan(scan_id)
+

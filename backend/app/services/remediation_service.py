@@ -12,6 +12,8 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from backend.app.config import settings
 from backend.app.db.mongo import db
 from backend.app.models.finding import FindingStatusEnum, ScannerTypeEnum
+from backend.app.services.archive_service import ArchiveService
+from backend.app.services.github_service import GitHubService
 from backend.app.services.governance_engine import GovernanceEngine
 from backend.app.services.recommendation_validator import (
     detect_language_and_framework,
@@ -147,30 +149,77 @@ def _apply_rule_fallback_to_line(content: str, finding: Dict[str, Any], ext: str
 
 class RemediationService:
     @classmethod
+    def resolve_or_restore_workspace(cls, scan: Dict[str, Any], scan_id: str) -> Optional[Path]:
+        """
+        Resolves the scan's workspace directory on disk, falling back to `WORKSPACES_DIR / scan_id`
+        or restoring from the uploaded ZIP archive / GitHub repository if ephemeral disk was reset.
+        """
+        orig_str = scan.get("workspace_path")
+        if orig_str:
+            orig_path = Path(orig_str)
+            if orig_path.exists() and orig_path.is_dir():
+                return orig_path
+
+        default_ws = settings.WORKSPACES_DIR / scan_id
+        if default_ws.exists() and default_ws.is_dir() and any(default_ws.iterdir()):
+            db.scans.update_one({"id": scan_id}, {"$set": {"workspace_path": str(default_ws)}})
+            return default_ws
+
+        # Attempt restore from saved upload ZIP archive
+        if settings.UPLOADS_DIR.exists():
+            for archive in sorted(settings.UPLOADS_DIR.glob(f"{scan_id}_*")):
+                if archive.is_file() and archive.suffix.lower() == ".zip":
+                    try:
+                        ok, _, _ = ArchiveService.validate_and_extract_zip(archive, default_ws)
+                        if ok and default_ws.exists() and any(default_ws.iterdir()):
+                            db.scans.update_one({"id": scan_id}, {"$set": {"workspace_path": str(default_ws)}})
+                            return default_ws
+                    except Exception as ex:
+                        logger.warning(f"Failed restoring workspace from archive {archive}: {ex}")
+
+        # Attempt restore from public GitHub source if applicable
+        if scan.get("input_type") == "GITHUB" and scan.get("source_identifier"):
+            branch_val = scan.get("branch_or_commit")
+            branch_arg = None if not branch_val or branch_val == "default" else str(branch_val)
+            try:
+                GitHubService.clone_repository(
+                    repo_url=str(scan["source_identifier"]),
+                    target_dir=default_ws,
+                    branch=branch_arg,
+                )
+                if default_ws.exists() and any(default_ws.iterdir()):
+                    db.scans.update_one({"id": scan_id}, {"$set": {"workspace_path": str(default_ws)}})
+                    return default_ws
+            except Exception as ex:
+                logger.warning(f"Failed restoring GitHub workspace for {scan_id}: {ex}")
+
+        return None
+
+    @classmethod
     def _ensure_remediated_workspace(cls, scan: Dict[str, Any], scan_id: str) -> Tuple[Optional[Path], Optional[str]]:
         """
         Ensures a separate remediated workspace copy exists so the original uploaded
         repository under `workspace_path` is never mutated.
         """
-        orig_str = scan.get("workspace_path")
-        if not orig_str:
-            return None, "Original scan workspace path is unavailable."
-
-        orig_path = Path(orig_str)
-        if not orig_path.exists() or not orig_path.is_dir():
-            return None, "Original scan workspace directory was not found on disk."
-
         rem_str = scan.get("remediated_workspace_path")
         rem_path = Path(rem_str) if rem_str else (settings.WORKSPACES_DIR / f"{scan_id}_remediated")
+        if rem_path.exists() and rem_path.is_dir() and any(rem_path.iterdir()):
+            return rem_path, None
 
-        if not rem_path.exists() or not any(rem_path.iterdir()):
-            if rem_path.exists():
-                shutil.rmtree(rem_path, ignore_errors=True)
-            shutil.copytree(orig_path, rem_path)
-            db.scans.update_one(
-                {"id": scan_id},
-                {"$set": {"remediated_workspace_path": str(rem_path)}},
+        orig_path = cls.resolve_or_restore_workspace(scan, scan_id)
+        if not orig_path:
+            return None, (
+                "Original scan workspace files are no longer on disk (for example, after a server "
+                "restart on ephemeral storage). Click Rescan or re-upload the ZIP to apply fixes."
             )
+
+        if rem_path.exists():
+            shutil.rmtree(rem_path, ignore_errors=True)
+        shutil.copytree(orig_path, rem_path)
+        db.scans.update_one(
+            {"id": scan_id},
+            {"$set": {"remediated_workspace_path": str(rem_path)}},
+        )
 
         return rem_path, None
 
