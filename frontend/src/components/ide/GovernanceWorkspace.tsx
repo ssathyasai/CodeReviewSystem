@@ -251,9 +251,7 @@ export const GovernanceWorkspace: React.FC<Props> = ({
           allModuleFindings={govFindings}
           selectedFinding={selectedFinding}
           linkedReview={linkedReview}
-          diffMode={diffMode}
           runtimeEventsCount={runtimeEvents.length}
-          onToggleDiffMode={() => setDiffMode((d) => !d)}
           onSelectFinding={(f) => {
             setSelectedFinding(f);
             setDiffMode(false);

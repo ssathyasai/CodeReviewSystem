@@ -337,8 +337,6 @@ export const CodeReviewWorkspace: React.FC<Props> = ({
           allModuleFindings={sortedModuleFindings}
           selectedFinding={selectedFinding}
           linkedReview={linkedReview}
-          diffMode={diffMode}
-          onToggleDiffMode={() => setDiffMode((d) => !d)}
           onSelectFinding={handleSelectFindingAndSync}
           onApproveAndApply={onApproveAndApply}
           onUpdateStatus={onUpdateStatus}
