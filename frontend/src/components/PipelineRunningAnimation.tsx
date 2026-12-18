@@ -201,7 +201,7 @@ export const PipelineRunningAnimation: React.FC<Props> = ({
                 <p className="text-[11px] text-slate-400">
                   {hasDastTarget
                     ? `Target: ${scan?.config?.dast_target_url}`
-                    : 'Requires optional Live Application URL'}
+                    : 'No runtime target configured'}
                 </p>
               </div>
             </div>
@@ -230,7 +230,7 @@ export const PipelineRunningAnimation: React.FC<Props> = ({
               </>
             ) : (
               <div className="relative z-10 bg-slate-950/90 border border-slate-700 px-3 py-1.5 rounded-lg text-[11px] text-slate-300 text-center max-w-xs">
-                Static repository scan only — enter a Live Application URL on New Scan to run DAST probes.
+                Static repository scan only — no runtime DAST target configured.
               </div>
             )}
           </div>
