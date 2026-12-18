@@ -1322,6 +1322,7 @@ async def trigger_dast_scan(
         raise HTTPException(status_code=400, detail=f"DAST Target Rejected: {msg}")
 
     dast_res = await DastEngine.run_dast_scan(target_url, scan_id)
+    db.findings.delete_many({"scan_id": scan_id, "scanner": "OWASP ZAP / DAST Engine"})
     dast_findings = DastEngine.convert_dast_alerts_to_findings(dast_res, scan_id)
     if dast_findings:
         for f in dast_findings:

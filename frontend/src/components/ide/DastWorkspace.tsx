@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Globe, ShieldAlert, AlertCircle } from 'lucide-react';
+import { Globe, ShieldAlert, AlertCircle, Play, Loader2, RefreshCw } from 'lucide-react';
 import { ApiService } from '../../services/api';
 import type { DastEndpoint, Finding, Scan } from '../../types';
 import { StatusBadge } from '../StatusBadge';
@@ -10,9 +10,10 @@ import { getFindingModule } from '../../utils/findingHelpers';
 interface Props {
   scan: Scan;
   findings: Finding[];
+  onDastCompleted?: () => Promise<void>;
 }
 
-export const DastWorkspace: React.FC<Props> = ({ scan, findings }) => {
+export const DastWorkspace: React.FC<Props> = ({ scan, findings, onDastCompleted }) => {
   const [dastPayload, setDastPayload] = useState<{
     target_url?: string;
     status?: string;
@@ -22,6 +23,9 @@ export const DastWorkspace: React.FC<Props> = ({ scan, findings }) => {
   } | null>(null);
   const [selectedEndpoint, setSelectedEndpoint] = useState<string>('');
   const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
+  const [probeUrl, setProbeUrl] = useState<string>(scan.config?.dast_target_url || '');
+  const [runningProbe, setRunningProbe] = useState<boolean>(false);
+  const [probeError, setProbeError] = useState<string>('');
 
   const dastFindings = useMemo(
     () => findings.filter((f) => getFindingModule(f) === 'DAST'),
@@ -36,6 +40,34 @@ export const DastWorkspace: React.FC<Props> = ({ scan, findings }) => {
 
   const moduleStatus = scan.module_dast?.status || dastPayload?.status || 'NOT_APPLICABLE';
   const targetUrl = scan.config?.dast_target_url || dastPayload?.target_url;
+
+  useEffect(() => {
+    if (targetUrl && !probeUrl) {
+      setProbeUrl(targetUrl);
+    }
+  }, [targetUrl]);
+
+  const handleRunProbe = async (e?: React.FormEvent, explicitUrl?: string) => {
+    if (e) e.preventDefault();
+    const candidate = (explicitUrl ?? probeUrl).trim();
+    if (!candidate) {
+      setProbeError('Enter an authorized live HTTP/HTTPS URL (e.g. http://localhost:8000).');
+      return;
+    }
+    setProbeError('');
+    setRunningProbe(true);
+    try {
+      await ApiService.triggerDast(scan.id, candidate);
+      const updated = await ApiService.getDastResults(scan.id);
+      setDastPayload(updated);
+      setSelectedEndpoint('');
+      await onDastCompleted?.();
+    } catch (err: any) {
+      setProbeError(err?.response?.data?.detail || err?.message || 'Failed to run DAST probe against target URL.');
+    } finally {
+      setRunningProbe(false);
+    }
+  };
 
   const endpoints = useMemo(() => {
     const map = new Map<string, { path: string; method: string; statusCode?: number; findings: Finding[] }>();
@@ -73,21 +105,52 @@ export const DastWorkspace: React.FC<Props> = ({ scan, findings }) => {
   if (['SKIPPED', 'NOT_APPLICABLE', 'FAILED'].includes(moduleStatus) || !targetUrl) {
     return (
       <div className="flex-1 bg-[#F8FAFC] flex items-center justify-center p-6">
-        <div className="bg-white border border-[#E2E8F0] rounded-lg p-8 max-w-lg w-full text-center space-y-3">
-          <div className="flex items-center justify-center gap-2">
-            <Globe className="w-6 h-6 text-[#64748B]" />
-            <StatusBadge status={moduleStatus} size="sm" />
+        <div className="bg-white border border-[#E2E8F0] rounded-lg p-7 max-w-lg w-full space-y-4">
+          <div className="text-center space-y-2.5">
+            <div className="flex items-center justify-center gap-2">
+              <Globe className="w-6 h-6 text-[#64748B]" />
+              <StatusBadge status={moduleStatus} size="sm" />
+            </div>
+            <h3 className="text-[15px] font-semibold text-[#0F172A]">
+              {moduleStatus === 'FAILED'
+                ? 'DAST Runtime Analysis Failed'
+                : 'DAST Runtime Analysis Was Not Executed'}
+            </h3>
+            <p className="text-[13.5px] text-[#64748B] leading-relaxed">
+              {scan.module_dast?.message ||
+                dastPayload?.message ||
+                'DAST requires a live running HTTP/HTTPS server to probe security headers, cookies, exposed paths, and active injection checks.'}
+            </p>
           </div>
-          <h3 className="text-[15px] font-semibold text-[#0F172A]">
-            {moduleStatus === 'FAILED'
-              ? 'DAST Runtime Analysis Failed'
-              : 'DAST Runtime Analysis Was Not Executed'}
-          </h3>
-          <p className="text-[14px] text-[#64748B] leading-relaxed">
-            {scan.module_dast?.message ||
-              dastPayload?.message ||
-              'No authorized runtime target URL was provided for this scan. Skipped runtime checks are never marked as passed.'}
-          </p>
+
+          <form onSubmit={(e) => handleRunProbe(e)} className="pt-3 border-t border-[#E2E8F0] space-y-2.5">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-[#64748B]">
+              Authorized Runtime Target URL
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="url"
+                value={probeUrl}
+                onChange={(e) => setProbeUrl(e.target.value)}
+                placeholder="http://localhost:8000"
+                disabled={runningProbe}
+                className="flex-1 px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-md text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB]"
+              />
+              <button
+                type="submit"
+                disabled={runningProbe || !probeUrl.trim()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#2563EB] hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-md transition-colors cursor-pointer shrink-0"
+              >
+                {runningProbe ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                <span>{runningProbe ? 'Probing...' : 'Run DAST Probe'}</span>
+              </button>
+            </div>
+            {probeError && (
+              <div className="p-2.5 rounded bg-red-50 border border-red-200 text-xs text-[#DC2626]">
+                {probeError}
+              </div>
+            )}
+          </form>
         </div>
       </div>
     );
@@ -99,16 +162,32 @@ export const DastWorkspace: React.FC<Props> = ({ scan, findings }) => {
       rightTitle="Alert Details"
       leftPanel={
         <div className="h-full flex flex-col bg-[#F8FAFC] select-none">
-          <div className="p-3 border-b border-[#E2E8F0] bg-white space-y-1.5">
+          <div className="p-3 border-b border-[#E2E8F0] bg-white space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-[#64748B]">
                 Runtime Target
               </span>
-              <StatusBadge status={moduleStatus} />
+              <div className="flex items-center gap-1.5">
+                <StatusBadge status={moduleStatus} />
+                <button
+                  type="button"
+                  onClick={() => handleRunProbe(undefined, targetUrl)}
+                  disabled={runningProbe}
+                  title="Re-run DAST probe"
+                  className="p-1 rounded border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                >
+                  {runningProbe ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                </button>
+              </div>
             </div>
             <div className="text-[12.5px] font-mono text-[#0F172A] truncate" title={targetUrl}>
               {targetUrl}
             </div>
+            {probeError && (
+              <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-[#DC2626]">
+                {probeError}
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto py-1">

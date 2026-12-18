@@ -667,7 +667,9 @@ export const ResultsWorkspace: React.FC<Props> = ({
             />
           )}
 
-          {activeModule === 'dast' && <DastWorkspace scan={scan} findings={findings} />}
+          {activeModule === 'dast' && (
+            <DastWorkspace scan={scan} findings={findings} onDastCompleted={onRefreshData} />
+          )}
 
           {activeModule === 'governance' && (
             <GovernanceWorkspace
