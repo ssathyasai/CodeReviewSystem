@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -26,9 +27,11 @@ logger = logging.getLogger("codereview.main")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing AI Code Review & Quality Assurance System...")
-    db.connect()
-    logger.info(f"Database operational. Mode: {'MongoDB' if not db.use_fallback else 'Local Document Store'}")
+    # Connect DB in background so Uvicorn binds $PORT and serves /api/health immediately
+    connect_task = asyncio.create_task(asyncio.to_thread(db.connect))
     yield
+    if not connect_task.done():
+        connect_task.cancel()
     logger.info("Shutting down AI Code Review & Quality Assurance System...")
 
 
@@ -100,4 +103,4 @@ else:
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("backend.app.main:app", host=settings.HOST, port=settings.PORT, reload=True)
+    uvicorn.run("backend.app.main:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG)

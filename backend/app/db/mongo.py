@@ -273,36 +273,41 @@ class Database:
         self.client: Optional[pymongo.MongoClient] = None
         self.db: Any = None
         self._fallback_collections: Dict[str, LocalCollectionFallback] = {}
+        self._connect_lock = threading.Lock()
         self.fallback_dir = settings.DATA_DIR / "local_db"
         self.fallback_dir.mkdir(parents=True, exist_ok=True)
 
     def connect(self):
-        try:
-            clean_uri = (settings.MONGODB_URI or "").strip().strip('"').strip("'").replace("\r", "").replace("\n", "").strip()
-            clean_db_name = (settings.MONGODB_DB_NAME or "codereview_db").strip().strip('"').strip("'").replace("\r", "").replace("\n", "").strip()
-            logger.info(f"Connecting to MongoDB database '{clean_db_name}'...")
-            self.client = pymongo.MongoClient(
-                clean_uri,
-                serverSelectionTimeoutMS=3000,
-                connectTimeoutMS=3000
-            )
-            # Test ping
-            self.client.admin.command('ping')
-            self.db = self.client[clean_db_name]
-            self.is_connected = True
-            self.use_fallback = False
-            logger.info("Successfully connected to MongoDB!")
-            self._init_indexes()
-        except (ConnectionFailure, ServerSelectionTimeoutError, Exception) as e:
-            if self.client is not None:
-                try:
-                    self.client.close()
-                except Exception:
-                    pass
-                self.client = None
-            logger.warning(f"MongoDB not reachable ({e}). Initializing high-performance local document store fallback.")
-            self.is_connected = True
-            self.use_fallback = True
+        with self._connect_lock:
+            if self.is_connected:
+                return
+            try:
+                clean_uri = (settings.MONGODB_URI or "").strip().strip('"').strip("'").replace("\r", "").replace("\n", "").strip()
+                clean_db_name = (settings.MONGODB_DB_NAME or "codereview_db").strip().strip('"').strip("'").replace("\r", "").replace("\n", "").strip()
+                logger.info(f"Connecting to MongoDB database '{clean_db_name}'...")
+                self.client = pymongo.MongoClient(
+                    clean_uri,
+                    serverSelectionTimeoutMS=3000,
+                    connectTimeoutMS=3000,
+                    socketTimeoutMS=5000,
+                )
+                # Test ping
+                self.client.admin.command('ping')
+                self.db = self.client[clean_db_name]
+                self.is_connected = True
+                self.use_fallback = False
+                logger.info("Successfully connected to MongoDB!")
+                threading.Thread(target=self._init_indexes, daemon=True).start()
+            except (ConnectionFailure, ServerSelectionTimeoutError, Exception) as e:
+                if self.client is not None:
+                    try:
+                        self.client.close()
+                    except Exception:
+                        pass
+                    self.client = None
+                logger.warning(f"MongoDB not reachable ({e}). Initializing high-performance local document store fallback.")
+                self.is_connected = True
+                self.use_fallback = True
 
     def _init_indexes(self):
         if not self.use_fallback and self.db is not None:
