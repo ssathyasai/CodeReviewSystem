@@ -24,7 +24,6 @@ function App() {
   const [isNavOpen, setIsNavOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
-  const [uiZoom, setUiZoom] = useState<number>(100);
   const isViewingResults = currentView === 'new-scan' && scanPhase === 'results';
 
   useEffect(() => {
@@ -148,7 +147,7 @@ function App() {
           />
         );
       case 'settings':
-        return <SettingsView key={`${currentUser.id}-settings`} />;
+        return <SettingsView key={`${currentUser.id}-settings`} user={currentUser} onLogout={handleLogout} />;
       default:
         return (
           <NewScanView
@@ -178,20 +177,12 @@ function App() {
           <TopNav
             currentView={currentView}
             isViewingResults={isViewingResults}
-            onNavigate={handleNavigate}
-            user={currentUser}
-            onLogout={handleLogout}
             isNavOpen={isNavOpen}
             onToggleNav={() => setIsNavOpen((open) => !open)}
-            uiZoom={uiZoom}
-            onZoomChange={setUiZoom}
           />
 
           <main className={`flex-1 min-h-0 ${isViewingResults ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'}`}>
-            <div
-              className={isViewingResults ? 'flex-1 flex flex-col min-h-0 w-full' : undefined}
-              style={uiZoom !== 100 ? { zoom: uiZoom / 100 } : undefined}
-            >
+            <div className={isViewingResults ? 'flex-1 flex flex-col min-h-0 w-full' : undefined}>
               {renderContent()}
             </div>
           </main>
