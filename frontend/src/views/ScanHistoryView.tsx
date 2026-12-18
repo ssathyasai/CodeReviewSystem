@@ -1,21 +1,31 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { History, RefreshCw, Search, ChevronRight } from 'lucide-react';
+import { History, RefreshCw, Search, ChevronRight, Trash2 } from 'lucide-react';
 import { ApiService } from '../services/api';
 import type { Scan } from '../types';
 import { StatusBadge } from '../components/StatusBadge';
 import { SkeletonBox } from '../components/Skeleton';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { useToast } from '../components/Toast';
 import { formatDuration, formatTimestamp } from '../utils/findingHelpers';
 
 interface Props {
   activeScanId?: string | null;
   onSelectScan: (scanId: string) => void;
+  onScanDeleted?: (scanId: string) => void;
 }
 
-export const ScanHistoryView: React.FC<Props> = ({ activeScanId, onSelectScan }) => {
+export const ScanHistoryView: React.FC<Props> = ({
+  activeScanId,
+  onSelectScan,
+  onScanDeleted,
+}) => {
+  const { showToast } = useToast();
   const [scans, setScans] = useState<Scan[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [deleteTarget, setDeleteTarget] = useState<Scan | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchScans = async () => {
     setLoading(true);
@@ -30,6 +40,22 @@ export const ScanHistoryView: React.FC<Props> = ({ activeScanId, onSelectScan })
   useEffect(() => {
     fetchScans();
   }, []);
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await ApiService.deleteScan(deleteTarget.id);
+      setScans((prev) => prev.filter((s) => s.id !== deleteTarget.id));
+      onScanDeleted?.(deleteTarget.id);
+      showToast('success', 'Scan deleted', `Removed scan ${deleteTarget.id} (${deleteTarget.project_name}).`);
+      setDeleteTarget(null);
+    } catch (err: any) {
+      showToast('error', 'Delete failed', err.response?.data?.detail || err.message || 'Could not delete scan.');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -108,7 +134,7 @@ export const ScanHistoryView: React.FC<Props> = ({ activeScanId, onSelectScan })
                   <th className="py-2.5 px-3 font-semibold text-right">Findings</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Duration</th>
                   <th className="py-2.5 px-3 font-semibold">Created</th>
-                  <th className="py-2.5 px-3" />
+                  <th className="py-2.5 px-3 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
@@ -137,7 +163,21 @@ export const ScanHistoryView: React.FC<Props> = ({ activeScanId, onSelectScan })
                     </td>
                     <td className="py-2.5 px-3 text-[#64748B]">{formatTimestamp(s.created_at)}</td>
                     <td className="py-2.5 px-3 text-right">
-                      <ChevronRight className="w-4 h-4 text-[#64748B] inline" />
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteTarget(s);
+                          }}
+                          className="p-1.5 rounded text-[#64748B] hover:text-[#DC2626] hover:bg-red-50 transition-colors cursor-pointer"
+                          title={`Delete scan ${s.id}`}
+                          aria-label={`Delete scan ${s.id}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <ChevronRight className="w-4 h-4 text-[#64748B]" />
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -146,6 +186,21 @@ export const ScanHistoryView: React.FC<Props> = ({ activeScanId, onSelectScan })
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteTarget)}
+        title="Delete Scan?"
+        description={
+          deleteTarget
+            ? `Permanently delete scan ${deleteTarget.id} for "${deleteTarget.project_name}" along with its findings, AI reviews, reports, and workspace files?`
+            : ''
+        }
+        confirmLabel="Delete Scan"
+        variant="danger"
+        busy={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 };

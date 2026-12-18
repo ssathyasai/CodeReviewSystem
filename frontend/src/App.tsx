@@ -87,6 +87,13 @@ function App() {
     setCurrentView('new-scan');
   };
 
+  const handleScansDeleted = (deletedIds: string[]) => {
+    if (activeScanId && deletedIds.includes(activeScanId)) {
+      setActiveScanId(null);
+      setScanPhase('input');
+    }
+  };
+
   if (authChecking) {
     return (
       <div className="h-screen bg-[#F8FAFC] flex items-center justify-center">
@@ -128,6 +135,7 @@ function App() {
             key={`${currentUser.id}-projects`}
             onSelectScan={handleOpenScanResults}
             onStartNewScan={() => handleNavigate('new-scan', null)}
+            onProjectDeleted={handleScansDeleted}
           />
         );
       case 'scan-history':
@@ -136,6 +144,7 @@ function App() {
             key={`${currentUser.id}-history`}
             activeScanId={activeScanId}
             onSelectScan={handleOpenScanResults}
+            onScanDeleted={(scanId) => handleScansDeleted([scanId])}
           />
         );
       case 'reports':
@@ -144,6 +153,7 @@ function App() {
             key={`${currentUser.id}-reports`}
             activeScanId={activeScanId}
             onSelectScan={handleOpenScanResults}
+            onScanDeleted={(scanId) => handleScansDeleted([scanId])}
           />
         );
       case 'settings':

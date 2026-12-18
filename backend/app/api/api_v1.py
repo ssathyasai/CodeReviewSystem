@@ -64,6 +64,53 @@ from backend.app.services.sast_engine import (
 router = APIRouter()
 
 
+def _safe_remove_under_workspaces(path_str: Optional[str]) -> None:
+    if not path_str:
+        return
+    try:
+        base_dir = settings.WORKSPACES_DIR.resolve()
+        candidate = Path(path_str).resolve()
+        if candidate != base_dir and candidate.is_relative_to(base_dir) and candidate.exists():
+            shutil.rmtree(candidate, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def _delete_scan_and_artifacts(scan: Dict[str, Any], user_id: str) -> None:
+    """Removes a user-owned scan record, related findings/reviews/feedback, workspaces, and report artifacts."""
+    scan_id = scan["id"]
+    if scan.get("status") in (ScanStatusEnum.QUEUED.value, ScanStatusEnum.RUNNING.value):
+        ScanOrchestrator.cancel_scan(scan_id)
+
+    db.findings.delete_many({"scan_id": scan_id})
+    db.ai_reviews.delete_many({"scan_id": scan_id})
+    db.finding_feedback.delete_many({"scan_id": scan_id})
+    db.scans.delete_many({"id": scan_id, "owner_id": user_id})
+
+    _safe_remove_under_workspaces(scan.get("workspace_path"))
+    _safe_remove_under_workspaces(scan.get("remediated_workspace_path"))
+    for ws_dir in (
+        settings.WORKSPACES_DIR / scan_id,
+        settings.WORKSPACES_DIR / f"{scan_id}_remediated",
+        settings.WORKSPACES_DIR / f"{scan_id}_remediation_history",
+    ):
+        if ws_dir.exists():
+            shutil.rmtree(ws_dir, ignore_errors=True)
+
+    for report_file in (
+        settings.REPORTS_DIR / f"security_report_{scan_id}.pdf",
+        settings.REPORTS_DIR / f"{scan_id}_original.zip",
+        settings.REPORTS_DIR / f"{scan_id}_remediated.zip",
+    ):
+        if report_file.exists():
+            report_file.unlink(missing_ok=True)
+
+    if settings.UPLOADS_DIR.exists():
+        for uploaded in settings.UPLOADS_DIR.glob(f"{scan_id}_*"):
+            if uploaded.is_file():
+                uploaded.unlink(missing_ok=True)
+
+
 def _get_owned_scan_or_404(scan_id: str, user_id: str) -> Dict[str, Any]:
     """Fetches a scan only if it belongs to the authenticated user."""
     scan = db.scans.find_one({"id": scan_id, "owner_id": user_id})
@@ -457,6 +504,46 @@ async def cancel_scan(scan_id: str, current_user: Dict[str, Any] = Depends(get_c
     _get_owned_scan_or_404(scan_id, current_user["id"])
     ScanOrchestrator.cancel_scan(scan_id)
     return {"status": "SUCCESS", "message": f"Scan {scan_id} cancellation requested."}
+
+
+@router.delete("/scans/{scan_id}", tags=["Scans"])
+async def delete_scan(scan_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Deletes a scan and all associated findings, AI reviews, reports, and workspace artifacts."""
+    scan = _get_owned_scan_or_404(scan_id, current_user["id"])
+    _delete_scan_and_artifacts(scan, current_user["id"])
+    return {
+        "status": "SUCCESS",
+        "deleted_scan_id": scan_id,
+        "message": f"Scan {scan_id} deleted successfully.",
+    }
+
+
+@router.delete("/projects", tags=["Scans"])
+async def delete_project(
+    project_name: str = Query(..., min_length=1),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Deletes a project and all scans/reports/workspaces belonging to it for the current user."""
+    user_scans = list(db.scans.find({"owner_id": current_user["id"]}))
+    matching = [
+        s
+        for s in user_scans
+        if (s.get("project_name") or s.get("source_identifier") or s.get("id")) == project_name
+    ]
+    if not matching:
+        raise HTTPException(status_code=404, detail="Project not found.")
+
+    deleted_ids: List[str] = []
+    for scan in matching:
+        _delete_scan_and_artifacts(scan, current_user["id"])
+        deleted_ids.append(scan["id"])
+
+    return {
+        "status": "SUCCESS",
+        "project_name": project_name,
+        "deleted_scan_ids": deleted_ids,
+        "deleted_count": len(deleted_ids),
+    }
 
 
 @router.get("/scans/{scan_id}/directory", tags=["Scans"])

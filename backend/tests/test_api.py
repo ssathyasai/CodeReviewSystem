@@ -310,3 +310,98 @@ def test_zip_upload_pipeline_returns_results():
             pdf = settings.REPORTS_DIR / f"security_report_{scan_id}.pdf"
             if pdf.exists():
                 pdf.unlink()
+
+
+def test_delete_scan_and_delete_project_endpoints():
+    from backend.app.config import settings
+
+    email_a = f"del-a-{uuid.uuid4().hex[:6]}@example.com"
+    email_b = f"del-b-{uuid.uuid4().hex[:6]}@example.com"
+    tc_a, headers_a, user_a = _create_authenticated_client("Del User A", email_a)
+    tc_b, headers_b, user_b = _create_authenticated_client("Del User B", email_b)
+
+    s1 = f"scan-del-{uuid.uuid4().hex[:6]}"
+    s2 = f"scan-del-{uuid.uuid4().hex[:6]}"
+    s3 = f"scan-del-{uuid.uuid4().hex[:6]}"
+    s_other = f"scan-del-{uuid.uuid4().hex[:6]}"
+
+    ws1 = settings.WORKSPACES_DIR / s1
+    ws1.mkdir(parents=True, exist_ok=True)
+    (ws1 / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    pdf1 = settings.REPORTS_DIR / f"security_report_{s1}.pdf"
+    pdf1.write_bytes(b"%PDF-1.4\n")
+
+    try:
+        db.scans.insert_many([
+            {
+                "id": s1,
+                "owner_id": user_a["id"],
+                "project_name": "AlphaProj",
+                "input_type": "ZIP",
+                "source_identifier": "alpha.zip",
+                "workspace_path": str(ws1),
+                "status": "COMPLETED",
+                "created_at": "2026-12-18T10:00:00Z",
+            },
+            {
+                "id": s2,
+                "owner_id": user_a["id"],
+                "project_name": "AlphaProj",
+                "input_type": "ZIP",
+                "source_identifier": "alpha.zip",
+                "status": "COMPLETED",
+                "created_at": "2026-12-18T11:00:00Z",
+            },
+            {
+                "id": s3,
+                "owner_id": user_a["id"],
+                "project_name": "BetaProj",
+                "input_type": "ZIP",
+                "source_identifier": "beta.zip",
+                "status": "COMPLETED",
+                "created_at": "2026-12-18T12:00:00Z",
+            },
+            {
+                "id": s_other,
+                "owner_id": user_b["id"],
+                "project_name": "AlphaProj",
+                "input_type": "ZIP",
+                "source_identifier": "alpha.zip",
+                "status": "COMPLETED",
+                "created_at": "2026-12-18T12:00:00Z",
+            },
+        ])
+        db.findings.insert_many([
+            {"id": f"f-{s1}", "scan_id": s1, "owner_id": user_a["id"], "title": "Issue 1"},
+            {"id": f"f-{s2}", "scan_id": s2, "owner_id": user_a["id"], "title": "Issue 2"},
+        ])
+
+        # User B cannot delete User A's scan
+        assert tc_b.delete(f"/api/scans/{s1}", headers=headers_b).status_code == 404
+
+        # User A deletes single scan s1 (Scan History / Reports flow)
+        del_scan = tc_a.delete(f"/api/scans/{s1}", headers=headers_a)
+        assert del_scan.status_code == 200
+        assert del_scan.json()["deleted_scan_id"] == s1
+        assert db.scans.find_one({"id": s1}) is None
+        assert db.findings.count_documents({"scan_id": s1}) == 0
+        assert not ws1.exists()
+        assert not pdf1.exists()
+
+        # User A deletes remaining scans for AlphaProj (Projects flow) -> leaves BetaProj & User B's AlphaProj intact
+        del_proj = tc_a.delete("/api/projects", params={"project_name": "AlphaProj"}, headers=headers_a)
+        assert del_proj.status_code == 200
+        assert del_proj.json()["deleted_count"] == 1
+        assert del_proj.json()["deleted_scan_ids"] == [s2]
+        assert db.scans.find_one({"id": s2}) is None
+        assert db.findings.count_documents({"scan_id": s2}) == 0
+        assert db.scans.find_one({"id": s3}) is not None
+        assert db.scans.find_one({"id": s_other}) is not None
+    finally:
+        _cleanup_user_data(user_a["id"])
+        _cleanup_user_data(user_b["id"])
+        if ws1.exists():
+            import shutil
+            shutil.rmtree(ws1, ignore_errors=True)
+        if pdf1.exists():
+            pdf1.unlink(missing_ok=True)

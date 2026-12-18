@@ -182,6 +182,18 @@ export const ApiService = {
     return res.data;
   },
 
+  async deleteScan(scanId: string): Promise<{ status: string; deleted_scan_id: string }> {
+    const res = await api.delete(`/scans/${scanId}`);
+    return res.data;
+  },
+
+  async deleteProject(
+    projectName: string
+  ): Promise<{ status: string; project_name: string; deleted_scan_ids: string[]; deleted_count: number }> {
+    const res = await api.delete('/projects', { params: { project_name: projectName } });
+    return res.data;
+  },
+
   // Findings
   async getScanFindings(
     scanId: string,

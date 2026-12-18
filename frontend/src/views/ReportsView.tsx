@@ -8,21 +8,28 @@ import {
   Search,
   CheckCircle2,
   FileCheck2,
+  Trash2,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
 import type { Scan } from '../types';
 import { SeverityBadge } from '../components/SeverityBadge';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { useToast } from '../components/Toast';
 
 interface Props {
   activeScanId?: string | null;
   onSelectScan?: (scanId: string) => void;
+  onScanDeleted?: (scanId: string) => void;
 }
 
-export const ReportsView: React.FC<Props> = ({ activeScanId, onSelectScan }) => {
+export const ReportsView: React.FC<Props> = ({ activeScanId, onSelectScan, onScanDeleted }) => {
+  const { showToast } = useToast();
   const [scans, setScans] = useState<Scan[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Scan | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchScans = async () => {
     setLoading(true);
@@ -61,6 +68,22 @@ export const ReportsView: React.FC<Props> = ({ activeScanId, onSelectScan }) => 
       await ApiService.downloadReportJson(scanId, projectName);
     } catch (err) {
       console.error('Failed to export JSON report:', err);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await ApiService.deleteScan(deleteTarget.id);
+      setScans((prev) => prev.filter((s) => s.id !== deleteTarget.id));
+      onScanDeleted?.(deleteTarget.id);
+      showToast('success', 'Report & scan deleted', `Removed report for "${deleteTarget.project_name}" (${deleteTarget.id}).`);
+      setDeleteTarget(null);
+    } catch (err: any) {
+      showToast('error', 'Delete failed', err.response?.data?.detail || err.message || 'Could not delete report.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -221,6 +244,17 @@ export const ReportsView: React.FC<Props> = ({ activeScanId, onSelectScan }) => 
                       <FileCode className="w-3.5 h-3.5 text-slate-500" />
                       <span>Export JSON</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(scan)}
+                      className="px-3 py-2 text-xs font-semibold text-[#DC2626] bg-white hover:bg-red-50 border border-red-200 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                      title={`Delete report and scan ${scan.id}`}
+                      aria-label={`Delete report ${scan.id}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -228,6 +262,21 @@ export const ReportsView: React.FC<Props> = ({ activeScanId, onSelectScan }) => 
           })}
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteTarget)}
+        title="Delete Scan Report?"
+        description={
+          deleteTarget
+            ? `Permanently delete the report and underlying scan (${deleteTarget.id}) for "${deleteTarget.project_name}"?`
+            : ''
+        }
+        confirmLabel="Delete Report"
+        variant="danger"
+        busy={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 };

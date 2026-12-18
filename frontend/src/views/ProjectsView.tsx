@@ -1,20 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FolderGit2, RefreshCw, Search, ChevronRight } from 'lucide-react';
+import { FolderGit2, RefreshCw, Search, ChevronRight, Trash2 } from 'lucide-react';
 import { ApiService } from '../services/api';
 import type { Scan } from '../types';
 import { StatusBadge } from '../components/StatusBadge';
 import { SkeletonBox } from '../components/Skeleton';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { useToast } from '../components/Toast';
 import { formatTimestamp } from '../utils/findingHelpers';
 
 interface Props {
   onSelectScan: (scanId: string) => void;
   onStartNewScan: () => void;
+  onProjectDeleted?: (deletedScanIds: string[]) => void;
 }
 
-export const ProjectsView: React.FC<Props> = ({ onSelectScan, onStartNewScan }) => {
+export const ProjectsView: React.FC<Props> = ({
+  onSelectScan,
+  onStartNewScan,
+  onProjectDeleted,
+}) => {
+  const { showToast } = useToast();
   const [scans, setScans] = useState<Scan[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<{ name: string; scanCount: number } | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -29,6 +39,27 @@ export const ProjectsView: React.FC<Props> = ({ onSelectScan, onStartNewScan }) 
   useEffect(() => {
     load();
   }, []);
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res = await ApiService.deleteProject(deleteTarget.name);
+      const deletedSet = new Set(res.deleted_scan_ids || []);
+      setScans((prev) => prev.filter((s) => !deletedSet.has(s.id)));
+      onProjectDeleted?.(res.deleted_scan_ids || []);
+      showToast(
+        'success',
+        'Project deleted',
+        `Removed "${deleteTarget.name}" (${res.deleted_count} scan${res.deleted_count === 1 ? '' : 's'}).`
+      );
+      setDeleteTarget(null);
+    } catch (err: any) {
+      showToast('error', 'Delete failed', err.response?.data?.detail || err.message || 'Could not delete project.');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const projects = useMemo(() => {
     const groups = new Map<string, Scan[]>();
@@ -111,7 +142,7 @@ export const ProjectsView: React.FC<Props> = ({ onSelectScan, onStartNewScan }) 
                 <th className="py-2.5 px-3 font-semibold text-right">Risk Score</th>
                 <th className="py-2.5 px-3 font-semibold text-right">Findings</th>
                 <th className="py-2.5 px-3 font-semibold">Last Scanned</th>
-                <th className="py-2.5 px-3" />
+                <th className="py-2.5 px-3 text-right font-semibold">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0]">
@@ -137,7 +168,21 @@ export const ProjectsView: React.FC<Props> = ({ onSelectScan, onStartNewScan }) 
                   </td>
                   <td className="py-3 px-3 text-[#64748B]">{formatTimestamp(p.latest.created_at)}</td>
                   <td className="py-3 px-3 text-right">
-                    <ChevronRight className="w-4 h-4 text-[#64748B] inline" />
+                    <div className="inline-flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteTarget({ name: p.name, scanCount: p.scanCount });
+                        }}
+                        className="p-1.5 rounded text-[#64748B] hover:text-[#DC2626] hover:bg-red-50 transition-colors cursor-pointer"
+                        title={`Delete project ${p.name}`}
+                        aria-label={`Delete project ${p.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                      <ChevronRight className="w-4 h-4 text-[#64748B]" />
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -145,6 +190,21 @@ export const ProjectsView: React.FC<Props> = ({ onSelectScan, onStartNewScan }) 
           </table>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteTarget)}
+        title="Delete Project?"
+        description={
+          deleteTarget
+            ? `Permanently delete "${deleteTarget.name}" and all ${deleteTarget.scanCount} associated scan(s), findings, reports, and workspace files?`
+            : ''
+        }
+        confirmLabel="Delete Project"
+        variant="danger"
+        busy={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 };
