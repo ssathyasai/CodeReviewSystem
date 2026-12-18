@@ -1,13 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { Finding, Scan, ScanDirectoryInfo } from '../../types';
-import { SeverityBadge } from '../SeverityBadge';
 import { StatusBadge } from '../StatusBadge';
 import {
   formatDuration,
   getFindingModule,
   SEVERITY_COLORS,
-  SEVERITY_ORDER,
 } from '../../utils/findingHelpers';
 import type { WorkspaceModuleId } from '../ide/ModuleNavigation';
 
@@ -16,7 +14,6 @@ interface Props {
   findings: Finding[];
   directoryInfo: ScanDirectoryInfo | null;
   previousScan?: Scan | null;
-  onSelectFinding: (finding: Finding) => void;
   onNavigateTab: (tab: WorkspaceModuleId) => void;
 }
 
@@ -27,7 +24,6 @@ export const OverviewTab: React.FC<Props> = ({
   findings,
   directoryInfo,
   previousScan,
-  onSelectFinding,
   onNavigateTab,
 }) => {
   const [showFileDetails, setShowFileDetails] = useState(false);
@@ -134,14 +130,6 @@ export const OverviewTab: React.FC<Props> = ({
     ];
   }, [scan, findings, eligibleFiles, analyzedFiles]);
 
-  const topFindings = useMemo(
-    () =>
-      [...activeFindings]
-        .sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 9) - (SEVERITY_ORDER[b.severity] ?? 9))
-        .slice(0, 5),
-    [activeFindings]
-  );
-
   const riskScore = scan.summary?.risk_score ?? 0;
   const qualityGrade = scan.summary?.quality_grade || 'N/A';
   const linesAnalyzed = cov?.lines_analyzed || scan.summary?.total_lines_of_code || 0;
@@ -236,99 +224,53 @@ export const OverviewTab: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Row 2: Module Execution Status & Priority Issues */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-6 bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-[#E2E8F0] flex items-center justify-between">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64748B]">
-              Modules
-            </h3>
-            <span className="text-[11px] text-[#64748B]">Click a row to inspect</span>
-          </div>
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#64748B]">
-                <th className="py-2 px-3 font-semibold">Module</th>
-                <th className="py-2 px-3 font-semibold">Status</th>
-                <th className="py-2 px-3 font-semibold text-right">Issues</th>
-                <th className="py-2 px-3 font-semibold text-right">Scope</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E2E8F0]">
-              {moduleRows.map((row) => {
-                const isUnavailable = UNAVAILABLE_STATUSES.has(row.status);
-                return (
-                  <tr
-                    key={row.name}
-                    onClick={() => onNavigateTab(row.moduleId)}
-                    className="hover:bg-blue-50/40 cursor-pointer transition-colors"
-                    title={row.note || `Open ${row.name}`}
-                  >
-                    <td className="py-2.5 px-3">
-                      <div className="font-medium text-[#2563EB] flex items-center gap-1">
-                        <span>{row.name}</span>
-                        <ChevronRight className="w-3.5 h-3.5 text-[#64748B]" />
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <StatusBadge status={row.status} />
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#0F172A]">
-                      {isUnavailable ? '—' : row.findingsCount}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-[#64748B]">
-                      {row.coverage}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+      {/* Row 2: Module Execution Status */}
+      <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-[#E2E8F0] flex items-center justify-between">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64748B]">
+            Modules
+          </h3>
+          <span className="text-[11px] text-[#64748B]">Click a row to inspect</span>
         </div>
-
-        <div className="lg:col-span-6 bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-[#E2E8F0] flex items-center justify-between">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64748B]">
-              Top Priority Issues
-            </h3>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('code-review')}
-              className="text-xs font-medium text-[#2563EB] hover:underline cursor-pointer"
-            >
-              Open Code Quality
-            </button>
-          </div>
-
-          {topFindings.length === 0 ? (
-            <div className="p-8 text-center text-xs text-[#64748B]">
-              No active issues remaining.
-            </div>
-          ) : (
-            <div className="divide-y divide-[#E2E8F0]">
-              {topFindings.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => onSelectFinding(f)}
-                  className="w-full px-3.5 py-2.5 text-left hover:bg-[#F8FAFC] flex items-center justify-between gap-2 cursor-pointer text-xs"
+        <table className="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#64748B]">
+              <th className="py-2 px-3 font-semibold">Module</th>
+              <th className="py-2 px-3 font-semibold">Status</th>
+              <th className="py-2 px-3 font-semibold text-right">Issues</th>
+              <th className="py-2 px-3 font-semibold text-right">Scope</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#E2E8F0]">
+            {moduleRows.map((row) => {
+              const isUnavailable = UNAVAILABLE_STATUSES.has(row.status);
+              return (
+                <tr
+                  key={row.name}
+                  onClick={() => onNavigateTab(row.moduleId)}
+                  className="hover:bg-blue-50/40 cursor-pointer transition-colors"
+                  title={row.note || `Open ${row.name}`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <SeverityBadge severity={f.severity} size="sm" />
-                    <div className="min-w-0">
-                      <div className="font-medium text-[#0F172A] truncate">{f.title}</div>
-                      <div className="font-mono text-[11px] text-[#64748B] truncate">
-                        {f.file_path || 'Runtime'}
-                        {f.line_number ? `:${f.line_number}` : ''}
-                      </div>
+                  <td className="py-2.5 px-3">
+                    <div className="font-medium text-[#2563EB] flex items-center gap-1">
+                      <span>{row.name}</span>
+                      <ChevronRight className="w-3.5 h-3.5 text-[#64748B]" />
                     </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[#64748B] shrink-0" />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <StatusBadge status={row.status} />
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#0F172A]">
+                    {isUnavailable ? '—' : row.findingsCount}
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono text-[#64748B]">
+                    {row.coverage}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
 
       {/* Expandable Skipped & Failed File Reasons (Only shown when present) */}

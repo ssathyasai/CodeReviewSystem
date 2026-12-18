@@ -361,24 +361,6 @@ export const ResultsWorkspace: React.FC<Props> = ({
     activeModule === 'dast' ||
     activeModule === 'governance';
 
-  const handleOverviewSelectFinding = (finding: Finding) => {
-    const mod = getFindingModule(finding);
-    if (finding.file_path) {
-      handleSelectFile(finding.file_path);
-    }
-    if (mod === 'SAST') {
-      setSelectedFindingIds((prev) => ({ ...prev, sast: finding.id }));
-      setActiveModule('sast');
-    } else if (mod === 'DAST') {
-      setActiveModule('dast');
-    } else if (mod === 'LLM Governance') {
-      setActiveModule('governance');
-    } else {
-      setSelectedFindingIds((prev) => ({ ...prev, 'code-review': finding.id }));
-      setActiveModule('code-review');
-    }
-  };
-
   return (
     <div className="flex-1 flex flex-col min-h-0 w-full bg-[#F8FAFC]">
       {/* COMPACT WORKSPACE HEADER */}
@@ -699,7 +681,6 @@ export const ResultsWorkspace: React.FC<Props> = ({
               findings={findings}
               directoryInfo={directoryInfo}
               previousScan={previousScan}
-              onSelectFinding={handleOverviewSelectFinding}
               onNavigateTab={setActiveModule}
             />
           )}
