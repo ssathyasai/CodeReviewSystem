@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  LayoutDashboard,
   PlayCircle,
   FolderGit2,
   History,
@@ -31,7 +30,6 @@ export const Sidebar: React.FC<Props> = ({
   onExpand,
 }) => {
   const navItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'new-scan', label: 'New Scan', icon: PlayCircle },
     { id: 'projects', label: 'Projects', icon: FolderGit2 },
     { id: 'scan-history', label: 'Scan History', icon: History },

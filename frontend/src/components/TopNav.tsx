@@ -35,7 +35,6 @@ export const TopNav: React.FC<Props> = ({
   const getPageTitle = (view: string): string => {
     if (view === 'new-scan' && isViewingResults) return 'Scan Results';
     const titles: Record<string, string> = {
-      dashboard: 'Dashboard',
       'new-scan': 'New Security Scan',
       projects: 'Projects',
       'scan-history': 'Scan History',

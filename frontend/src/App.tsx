@@ -5,7 +5,6 @@ import { Sidebar } from './components/Sidebar';
 import { TopNav } from './components/TopNav';
 import { ToastProvider } from './components/Toast';
 import { AuthView } from './views/AuthView';
-import { DashboardView } from './views/DashboardView';
 import { NewScanView } from './views/NewScanView';
 import { ProjectsView } from './views/ProjectsView';
 import { ScanHistoryView } from './views/ScanHistoryView';
@@ -14,7 +13,7 @@ import { SettingsView } from './views/SettingsView';
 import { ApiService, getAuthToken, setAuthToken } from './services/api';
 import type { UserAccount } from './types';
 
-type ViewId = 'dashboard' | 'new-scan' | 'projects' | 'scan-history' | 'reports' | 'settings';
+type ViewId = 'new-scan' | 'projects' | 'scan-history' | 'reports' | 'settings';
 
 function App() {
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
@@ -111,14 +110,6 @@ function App() {
 
   const renderContent = () => {
     switch (currentView) {
-      case 'dashboard':
-        return (
-          <DashboardView
-            key={`${currentUser.id}-dashboard`}
-            onSelectScan={handleOpenScanResults}
-            onStartNewScan={() => handleNavigate('new-scan', null)}
-          />
-        );
       case 'new-scan':
         return (
           <NewScanView
