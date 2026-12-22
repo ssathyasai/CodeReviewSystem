@@ -696,3 +696,92 @@ async def test_ai_review_provider_diagnostic_reported_when_key_missing():
         assert "Manual review required" in (rec.manual_review_reason or "")
     finally:
         _cleanup_scan(scan_id)
+
+
+@pytest.mark.anyio
+async def test_requirements_cve_eval_cmd_and_dynamic_model_patches_validated():
+    scan_id = f"scan-valrules-{uuid.uuid4().hex[:6]}"
+    ws = settings.WORKSPACES_DIR / scan_id
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "requirements.txt").write_text("requests==2.25.0\n", encoding="utf-8")
+    (ws / "svc.py").write_text(
+        "import subprocess\n"
+        "from flask import request\n"
+        "def ping(host):\n"
+        "    return subprocess.run(f'ping -c 1 {host}', shell=True)\n"
+        "def call_llm(client):\n"
+        "    res = client.chat.completions.create(model=request.args.get('model', 'gpt-4o-mini'))\n"
+        "    return eval(res.choices[0].message.content)\n",
+        encoding="utf-8",
+    )
+
+    findings = [
+        Finding(
+            id="f-req-1",
+            scan_id=scan_id,
+            title="Vulnerable Dependency: requests (CVE-2023-32681)",
+            description="Outdated requests version.",
+            severity=SeverityEnum.HIGH,
+            category=FindingCategoryEnum.VULNERABLE_DEPENDENCY,
+            scanner=ScannerTypeEnum.DEPENDENCY,
+            rule_id="CVE-2023-32681",
+            file_path="requirements.txt",
+            line_number=1,
+            code_snippet="requests==2.25.0",
+        ),
+        Finding(
+            id="f-cmd-1",
+            scan_id=scan_id,
+            title="Command Injection in OS / Subprocess Execution",
+            description="shell=True command injection.",
+            severity=SeverityEnum.CRITICAL,
+            category=FindingCategoryEnum.INJECTION,
+            scanner=ScannerTypeEnum.MULTI_LANG_SAST,
+            rule_id="PY-CMD-INJECTION",
+            file_path="svc.py",
+            line_number=4,
+            code_snippet="return subprocess.run(f'ping -c 1 {host}', shell=True)",
+        ),
+        Finding(
+            id="f-mod-1",
+            scan_id=scan_id,
+            title="LLM Governance: Unauthorized LLM Provider or Model Policy Violation",
+            description="Client-controlled model.",
+            severity=SeverityEnum.HIGH,
+            category=FindingCategoryEnum.AI_SECURITY,
+            scanner=ScannerTypeEnum.LLM_GOVERNANCE,
+            rule_id="AI-UNAUTHORIZED-MODEL",
+            file_path="svc.py",
+            line_number=6,
+            code_snippet="res = client.chat.completions.create(model=request.args.get('model', 'gpt-4o-mini'))",
+        ),
+        Finding(
+            id="f-eval-1",
+            scan_id=scan_id,
+            title="LLM Governance: Unsafe Execution of LLM-Generated Output",
+            description="eval() on LLM output.",
+            severity=SeverityEnum.CRITICAL,
+            category=FindingCategoryEnum.AI_SECURITY,
+            scanner=ScannerTypeEnum.LLM_GOVERNANCE,
+            rule_id="AI-UNSAFE-CODE-EXEC",
+            file_path="svc.py",
+            line_number=7,
+            code_snippet="return eval(res.choices[0].message.content)",
+        ),
+    ]
+
+    try:
+        summary = await AiReviewEngine.generate_code_reviews(
+            ws, findings, scan_id, user_settings={"ai_provider": "local"}
+        )
+        by_fid = {r.linked_finding_id: r for r in summary.recommendations}
+        assert by_fid["f-req-1"].validation_status == ValidationStatusEnum.VALIDATED.value
+        assert "requests>=2.31.0" in by_fid["f-req-1"].patch.suggested_code
+        assert by_fid["f-cmd-1"].validation_status == ValidationStatusEnum.VALIDATED.value
+        assert "shell=False" in by_fid["f-cmd-1"].patch.suggested_code
+        assert by_fid["f-mod-1"].validation_status == ValidationStatusEnum.VALIDATED.value
+        assert "model='gpt-4o-mini'" in by_fid["f-mod-1"].patch.suggested_code
+        assert by_fid["f-eval-1"].validation_status == ValidationStatusEnum.VALIDATED.value
+        assert "ast.literal_eval(" in by_fid["f-eval-1"].patch.suggested_code
+    finally:
+        _cleanup_scan(scan_id)

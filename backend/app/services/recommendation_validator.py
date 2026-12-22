@@ -80,6 +80,8 @@ def normalize_language_name(lang: Optional[str]) -> str:
     raw = (lang or "").strip().lower()
     if not raw:
         return "Unknown"
+    if "requirements" in raw or raw in {"pip", "text", "manifest"}:
+        return "Python Requirements"
     if "python" in raw:
         return "Python"
     if "typescript" in raw or raw in {"ts", "tsx"}:

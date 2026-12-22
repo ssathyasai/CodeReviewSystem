@@ -1,4 +1,5 @@
 import ast
+import json
 import os
 import re
 import time
@@ -135,27 +136,32 @@ SENSITIVE_ENTITY_PATTERNS = [
     }
 ]
 
-# Detected LLM provider signatures across Python, JS/TS, Go, Java
+# Detected LLM provider signatures across Python, JS/TS, Go, Java, Notebooks
 LLM_PROVIDER_SIGNATURES = [
-    ("OpenAI", re.compile(r"(?:^\s*(?:import|from)\s+openai\b|require\(['\"]openai['\"]\)|from\s+['\"]openai['\"]|\b(?:Async)?OpenAI\s*\(|openai\.api_key\b|api\.openai\.com)")),
-    ("Anthropic", re.compile(r"(?:^\s*(?:import|from)\s+anthropic\b|@anthropic-ai/sdk|\b(?:Async)?Anthropic\s*\(|anthropic\.api_key\b|api\.anthropic\.com)")),
-    ("Google Gemini", re.compile(r"(?:google\.generativeai|google\.genai|\bgenai\.(?:configure|GenerativeModel|Client)\b|@google/generative-ai|generativelanguage\.googleapis\.com)")),
-    ("Groq", re.compile(r"(?:^\s*(?:import|from)\s+groq\b|require\(['\"]groq-sdk['\"]\)|from\s+['\"]groq-sdk['\"]|\b(?:Async)?Groq\s*\(|api\.groq\.com)")),
-    ("LangChain", re.compile(r"(?:^\s*(?:import|from)\s+langchain\b|@langchain/|\b(?:AgentExecutor|create_react_agent|initialize_agent|ChatOpenAI|ChatAnthropic)\s*\()")),
+    ("OpenAI", re.compile(r"(?:^\s*(?:import|from)\s+openai\b|require\(['\"]openai['\"]\)|from\s+['\"]openai['\"]|\b(?:Async)?OpenAI\s*\(|openai\.api_key\b|api\.openai\.com|langchain_openai)")),
+    ("Anthropic", re.compile(r"(?:^\s*(?:import|from)\s+anthropic\b|@anthropic-ai/sdk|\b(?:Async)?Anthropic\s*\(|anthropic\.api_key\b|api\.anthropic\.com|langchain_anthropic)")),
+    ("Google Gemini", re.compile(r"(?:google\.generativeai|google\.genai|from\s+google\s+import\s+genai\b|\bgenai\.(?:configure|GenerativeModel|Client)\b|@google/generative-ai|generativelanguage\.googleapis\.com|langchain_google_genai|ChatGoogleGenerativeAI)")),
+    ("Groq", re.compile(r"(?:^\s*(?:import|from)\s+groq\b|require\(['\"]groq-sdk['\"]\)|from\s+['\"]groq-sdk['\"]|\b(?:Async)?Groq\s*\(|api\.groq\.com|langchain_groq|ChatGroq)")),
+    ("LangChain", re.compile(r"(?:^\s*(?:import|from)\s+langchain\b|from\s+langgraph\b|@langchain/|\b(?:AgentExecutor|create_react_agent|initialize_agent|ChatOpenAI|ChatAnthropic|ChatGroq|ChatGoogleGenerativeAI)\s*\()")),
     ("LlamaIndex", re.compile(r"(?:^\s*(?:import|from)\s+llama_index\b|llamaindex)")),
-    ("Ollama", re.compile(r"(?:^\s*(?:import|from)\s+ollama\b|\bollama\.(?:chat|generate)\s*\(|11434/api/(?:chat|generate))")),
+    ("Ollama", re.compile(r"(?:^\s*(?:import|from)\s+ollama\b|\bollama\.(?:chat|generate)\s*\(|11434/api/(?:chat|generate)|ChatOllama)")),
+    ("HuggingFace", re.compile(r"(?:^\s*(?:import|from)\s+(?:huggingface_hub|transformers)\b|\b(?:InferenceClient|AutoModelForCausalLM|HuggingFaceHub|HuggingFaceEndpoint)\s*\(|(?:api-inference|router)\.huggingface\.co)")),
+    ("OpenRouter / DeepSeek / Together", re.compile(r"(?:openrouter\.ai|api\.deepseek\.com|api\.together\.xyz|api\.fireworks\.ai|api\.perplexity\.ai|\blitellm\b)")),
+    ("Mem0", re.compile(r"(?:^\s*(?:import|from)\s+mem0\b|\bMemoryClient\s*\(|\bMemory\.from_config\s*\()")),
     ("AWS Bedrock", re.compile(r"(?:bedrock-runtime|BedrockRuntime)")),
     ("Cohere", re.compile(r"(?:^\s*(?:import|from)\s+cohere\b|\bcohere\.Client\s*\()")),
     ("Mistral", re.compile(r"(?:^\s*(?:import|from)\s+mistralai\b|\bMistralClient\s*\(|api\.mistral\.ai)")),
     ("Azure OpenAI", re.compile(r"\bAzureOpenAI\s*\(")),
+    ("LLM HTTP Endpoint", re.compile(r"(?:/v1/chat/completions|/chat/completions|/v1/messages|:generateContent)")),
 ]
 
-_MODEL_LITERAL_RE = re.compile(r"""\bmodel\s*[:=]\s*['"]([a-zA-Z0-9._:/-]{3,80})['"]""")
+_MODEL_LITERAL_RE = re.compile(r"""\bmodel(?:_name)?\s*[:=]\s*['"]([a-zA-Z0-9._:/-]{3,80})['"]""")
 _HTTP_LLM_BASE_URL_RE = re.compile(r"""\b(?:base_url|api_base|endpoint)\s*[:=]\s*['"]http://(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0))[^'"]+['"]""", re.IGNORECASE)
 _DYNAMIC_MODEL_RE = re.compile(r"""(?:model\s*[:=]\s*(?:request\.(?:args|data|json|form|values)|req\.(?:body|query|params))|client\.models\.get\(\s*request\.)""")
 
 _LLM_CALL_RE = re.compile(
-    r"(?:chat\.completions\.create|completions\.create|messages\.create|generate_content|generate_content_stream|ollama\.(?:chat|generate)|(?:llm|chain|agent|model)\.(?:invoke|ainvoke|predict|run)|create_react_agent|initialize_agent)\s*\("
+    r"(?:chat\.completions\.create|completions\.create|messages\.create|generate_content|generate_content_stream|send_message|text_generation|chat_completion|litellm\.completion|ollama\.(?:chat|generate)|(?:llm|chain|agent|model|bot|chatbot|rag_chain|qa_chain|assistant|pipe|client|convo|chat)\.(?:invoke|ainvoke|stream|astream|predict|run|chat|ask)|create_react_agent|initialize_agent)\s*\("
+    r"|(?:requests|httpx)\.(?:post|AsyncClient)\b[^\n]*(?:chat/completions|generateContent|messages|11434)"
 )
 _VALIDATION_HINT_RE = re.compile(
     r"(?i)(?:response_format|BaseModel|pydantic|zod|joi|schema|validate|sanitize|redact|mask|anonymize|bleach|escape|max_length|GovernanceEngine|len\s*\()"
@@ -166,13 +172,13 @@ _PII_VAR_RE = re.compile(
 _UNSAFE_LLM_OUT_RE = re.compile(
     r"(?:eval|exec|pickle\.loads|yaml\.load|os\.system|os\.popen|new\s+Function|child_process\.exec)\s*\([^)]*(?:response|completion|result|model_out|ai_res|llm_out|llm_output|generated_code|ai_response|reply|choices|message\.content|candidates)"
     r"|subprocess\.(?:run|Popen|call|check_output)\s*\([^)]*(?:response|completion|result|model_out|llm_out|generated_code|ai_response|reply)[^)]*shell\s*=\s*True"
-    r"|(?:st\.markdown\s*\([^)]*(?:response|completion|llm_out|ai_response|reply)[^)]*unsafe_allow_html\s*=\s*True|dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:\s*[^}]*(?:response|completion|llm_out|ai_response|reply))"
+    r"|(?:st\.markdown\s*\([^)]*(?:response|completion|llm_out|ai_response|reply|answer)[^)]*unsafe_allow_html\s*=\s*True|dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:\s*[^}]*(?:response|completion|llm_out|ai_response|reply))"
 )
 _EXCESSIVE_AGENT_PERMS_RE = re.compile(
     r"(?:ShellTool\(|TerminalTool\(|BashProcess\(|PythonAstREPLTool\(|PythonREPLTool\(|SystemExecuteTool\(|allow_dangerous_code\s*=\s*True|allow_dangerous_deserialization\s*=\s*True|auto_approve\s*=\s*True|human_in_the_loop\s*=\s*False|tools\s*=\s*\[[^\]]*(?:subprocess|os\.system|os\.popen|eval|exec|shutil\.rmtree))"
 )
 _RAW_PROMPT_VAR_RE = re.compile(
-    r"(?:f['\"].*?(?:prompt|instruction|system|user|query|question|input|message).*?\{|(?:prompt|system_prompt|user_prompt)\s*=\s*[^\n]*(?:\+\s*(?:user_|req\.|request\.|input|query)|\.format\()|messages\.append\(\s*\{['\"]role['\"]\s*:\s*['\"](?:user|system)['\"]\s*,\s*['\"]content['\"]\s*:\s*(?:user_input|user_prompt|user_query|req\.|request\.|input\b|f['\"]))"
+    r"(?:f['\"].*?(?:prompt|instruction|system|user|query|question|input|message|context|history|memory).*?\{|f['\"][^'\"]*\{[^}]*(?:user|input|query|question|msg|context|history|memory|req\.|request\.)|(?:prompt|system_prompt|user_prompt|full_prompt)\s*=\s*[^\n]*(?:\+\s*(?:user_|req\.|request\.|input|query|context|history)|\.format\()|['\"]role['\"]\s*:\s*['\"](?:user|system)['\"]\s*,\s*['\"]content['\"]\s*:\s*(?:user_input|user_prompt|user_query|query|prompt|req\.|request\.|input\b|f['\"]))"
 )
 _HARDCODED_LLM_KEY_RE = re.compile(
     r"(?:openai\.api_key\s*=\s*['\"][^'\"]{10,}['\"]"
@@ -522,10 +528,10 @@ class GovernanceEngine:
                     continue
                 file_path = Path(root) / file
                 ext = file_path.suffix.lower()
-                if ext not in [".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".go"]:
+                if ext not in [".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".go", ".ipynb"]:
                     continue
                 try:
-                    if file_path.stat().st_size > 512 * 1024:
+                    if file_path.stat().st_size > 1024 * 1024:
                         continue
                 except OSError:
                     continue
@@ -535,6 +541,17 @@ class GovernanceEngine:
                     raw_text = file_path.read_text(encoding="utf-8", errors="ignore")
                 except Exception:
                     continue
+                if ext == ".ipynb":
+                    try:
+                        nb = json.loads(raw_text)
+                        cell_blocks = []
+                        for cell in nb.get("cells", []):
+                            if cell.get("cell_type") == "code":
+                                src = cell.get("source", [])
+                                cell_blocks.append("".join(src) if isinstance(src, list) else str(src))
+                        raw_text = "\n".join(cell_blocks)
+                    except Exception:
+                        pass
                 files_scanned += 1
                 lines = raw_text.splitlines()
                 has_validation_in_file = bool(_VALIDATION_HINT_RE.search(raw_text))
@@ -619,8 +636,14 @@ class GovernanceEngine:
 
                     # Category 3 & 5 & RAG checks inside LLM-integrated files
                     if file_has_llm:
-                        if _PAT_BY_ID["AI-RAG-LEAKAGE"]["_compiled" if "_compiled" in _PAT_BY_ID["AI-RAG-LEAKAGE"] else "regex"]:
-                            if re.search(_PAT_BY_ID["AI-RAG-LEAKAGE"]["regex"], line):
+                        if re.search(_PAT_BY_ID["AI-RAG-LEAKAGE"]["regex"], line):
+                            cls._record_finding(seen_keys, risks, findings, scan_id, rel_path, line_idx, stripped, "AI-RAG-LEAKAGE")
+                        elif re.search(
+                            r"(?:similarity_search|as_retriever|\b(?:mem\w*|vector\w*|retriever|collection|index|store|chroma\w*|qdrant\w*|faiss\w*|pinecone\w*)\.(?:search|query))\s*\(",
+                            line,
+                        ):
+                            rag_win = "\n".join(lines[line_idx - 1:min(len(lines), line_idx + 4)])
+                            if not re.search(r"(?:filter|where|user_id|tenant_id|namespace)\s*=", rag_win):
                                 cls._record_finding(seen_keys, risks, findings, scan_id, rel_path, line_idx, stripped, "AI-RAG-LEAKAGE")
 
                         # Category 3: Sensitive data / PII sent in prompt or LLM call without redaction
@@ -651,17 +674,19 @@ class GovernanceEngine:
                             )
 
                 # 3. Python AST check for multi-line LLM prompt concatenation / f-strings / unsafe sinks
-                if ext == ".py" and file_has_llm:
+                if ext in {".py", ".ipynb"} and file_has_llm:
                     try:
                         tree = ast.parse(raw_text)
                         for node in ast.walk(tree):
                             if isinstance(node, ast.Assign):
                                 target_names = [t.id.lower() for t in node.targets if isinstance(t, ast.Name)]
-                                if any("prompt" in tn or "system_msg" in tn for tn in target_names):
+                                if any(k in tn for tn in target_names for k in ("prompt", "system_msg", "template", "user_msg", "instruction")):
                                     if isinstance(node.value, (ast.JoinedStr, ast.BinOp)):
                                         ln = getattr(node, "lineno", 1)
+                                        end_ln = getattr(node, "end_lineno", ln) or ln
+                                        block_txt = "\n".join(lines[max(0, ln - 1):min(len(lines), end_ln)])
                                         snip = lines[ln - 1].strip() if 1 <= ln <= len(lines) else ""
-                                        if re.search(r"(?i)(?:user|input|query|req|request|msg|question|data)", snip):
+                                        if re.search(r"(?i)(?:user|input|query|req|request|msg|question|data|memory|history|context)", block_txt):
                                             cls._record_finding(
                                                 seen_keys, risks, findings, scan_id, rel_path, ln, snip, "AI-RAW-PROMPT-CONCAT"
                                             )

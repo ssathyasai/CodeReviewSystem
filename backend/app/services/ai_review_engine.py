@@ -960,6 +960,76 @@ Respond ONLY with valid JSON with these exact keys:
                 sug = orig_code.replace("hashlib.md5(", "hashlib.sha256(").replace("hashlib.sha1(", "hashlib.sha256(")
                 return orig_code, sug, "Upgraded Python hash call from MD5/SHA-1 to SHA-256.", root_cause, safety, 0.88, None, RULE, False
 
+        # 5B. Unsafe Execution of Untrusted/LLM Output (eval -> ast.literal_eval)
+        if (
+            "unsafe-code-exec" in rule_id.lower()
+            or "b307" in rule_id.lower()
+            or "use of possibly insecure function" in title_lower
+        ) and language == "Python":
+            if re.search(r"(?<![\w.])eval\s*\(", orig_code) and "literal_eval" not in orig_code:
+                sug = re.sub(r"(?<![\w.])eval\s*\(", "ast.literal_eval(", orig_code)
+                if "import ast" not in file_content:
+                    sug = f"import ast\n{sug}"
+                return (
+                    orig_code,
+                    sug,
+                    "Replaced unsafe `eval(...)` call with `ast.literal_eval(...)` to prevent arbitrary code execution.",
+                    "Using Python `eval()` on untrusted or LLM-generated output allows arbitrary code execution.",
+                    "Verify expected output uses JSON/Python literals (`dict`, `list`, `str`, numbers); use `json.loads()` for JSON.",
+                    0.91,
+                    None,
+                    RULE,
+                    False,
+                )
+
+        # 5C. Command Injection (subprocess with shell=True and simple f-string/string args)
+        if ("cmd-injection" in rule_id.lower() or "command injection" in title_lower) and language == "Python":
+            m_sub = re.search(
+                r"\bsubprocess\.(run|call|Popen|check_output)\s*\(\s*f(['\"])([^'\"]+)\2\s*,\s*shell\s*=\s*True\s*\)",
+                orig_code,
+            )
+            if m_sub:
+                fn_name, cmd_body = m_sub.group(1), m_sub.group(3).strip()
+                parts = cmd_body.split()
+                if parts and all(re.fullmatch(r"[A-Za-z0-9._:/-]+|\{[A-Za-z_]\w*\}", tok) for tok in parts):
+                    py_elems = [
+                        tok[1:-1] if (tok.startswith("{") and tok.endswith("}")) else repr(tok)
+                        for tok in parts
+                    ]
+                    replacement_call = f"subprocess.{fn_name}([{', '.join(py_elems)}], shell=False)"
+                    sug = orig_code[: m_sub.start()] + replacement_call + orig_code[m_sub.end():]
+                    return (
+                        orig_code,
+                        sug,
+                        "Converted `shell=True` command string into an explicit argument list with `shell=False`.",
+                        "Passing interpolated input with `shell=True` allows shell command injection.",
+                        "Verify command binary and arguments execute as intended without shell expansion.",
+                        0.9,
+                        None,
+                        RULE,
+                        False,
+                    )
+
+        # 5D. Client-Controlled Dynamic LLM Model Selection
+        if "unauthorized-model" in rule_id.lower() and language == "Python":
+            m_dyn = re.search(
+                r"\bmodel\s*=\s*request\.(?:args|form|values)\.get\([^,)]+,\s*(['\"][A-Za-z0-9._:/-]+['\"])\s*\)",
+                orig_code,
+            )
+            if m_dyn:
+                sug = orig_code[: m_dyn.start()] + f"model={m_dyn.group(1)}" + orig_code[m_dyn.end():]
+                return (
+                    orig_code,
+                    sug,
+                    f"Replaced client-controlled model parameter with fixed server-side model {m_dyn.group(1)}.",
+                    "Allowing HTTP query/body parameters to select the LLM model bypasses model allowlist controls.",
+                    "If multiple models are needed, map request input against a strict server-side allowlist dict.",
+                    0.89,
+                    None,
+                    RULE,
+                    False,
+                )
+
         # 6. Vulnerable Dependency in requirements.txt
         if file_path_lower.endswith("requirements.txt") and ("dependency" in title_lower or "osv" in rule_id.lower() or "cve" in title_lower):
             upgrades = {

@@ -142,3 +142,44 @@ def test_governance_all_seven_source_risk_categories(tmp_path):
         assert (f.line_number or 0) >= 1
         assert f.description
         assert f.remediation_guidance
+
+
+def test_governance_memory_augmented_chatbot_and_notebooks(tmp_path):
+    import json
+
+    (tmp_path / "chatbot.py").write_text(
+        "from google import genai\n"
+        "from mem0 import Memory\n"
+        "client = genai.Client(api_key='AIzaSyDummyKeyValue12345678901234567890')\n"
+        "mem = Memory()\n"
+        "def answer(user_query: str):\n"
+        "    past = mem.search(user_query)\n"
+        "    prompt = (\n"
+        "        f'Memory: {past}\\nQuestion: {user_query}'\n"
+        "    )\n"
+        "    return client.models.generate_content(model='gemini-2.0-flash', contents=prompt)\n",
+        encoding="utf-8",
+    )
+    nb_path = tmp_path / "experiment.ipynb"
+    nb_path.write_text(json.dumps({
+        "cells": [{
+            "cell_type": "code",
+            "source": [
+                "from langchain_groq import ChatGroq\n",
+                "llm = ChatGroq(model='llama-3.3-70b-versatile', api_key='gsk_1234567890abcdef1234567890abcdef')\n",
+            ],
+        }],
+    }), encoding="utf-8")
+
+    risks, findings, summary = GovernanceEngine.inspect_source_code_ai_risks_full(tmp_path, "scan-mem-bot")
+    assert summary["status_label"] == "LLM Security Risks Detected"
+    assert summary["files_scanned"] == 2
+    assert summary["llm_integrations_detected"] >= 3
+    assert "Google Gemini" in summary["providers_detected"]
+    assert "Groq" in summary["providers_detected"]
+    assert "Mem0" in summary["providers_detected"]
+    rule_ids = {f.rule_id for f in findings}
+    assert "AI-EXPOSED-KEY" in rule_ids
+    assert "AI-RAG-LEAKAGE" in rule_ids
+    assert "AI-RAW-PROMPT-CONCAT" in rule_ids
+    assert "AI-MISSING-OUTPUT-VALIDATION" in rule_ids

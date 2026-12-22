@@ -1,0 +1,6 @@
+flask==2.0.1
+requests==2.25.0
+pyyaml==5.3
+openai==1.30.0
+langchain==0.2.0
+mem0ai==0.1.0
