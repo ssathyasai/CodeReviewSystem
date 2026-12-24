@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from backend.app.config import settings
 from backend.app.db.mongo import db
-from backend.app.models.finding import FindingStatusEnum, ScannerTypeEnum
+from backend.app.models.finding import FindingStatusEnum
 from backend.app.services.archive_service import ArchiveService
 from backend.app.services.github_service import GitHubService
 from backend.app.services.governance_engine import GovernanceEngine

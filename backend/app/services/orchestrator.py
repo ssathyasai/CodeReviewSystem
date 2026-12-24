@@ -1,20 +1,14 @@
 import asyncio
 import logging
-import os
-import shutil
 import time
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-from backend.app.config import settings
 from backend.app.db.mongo import db
 from backend.app.models.finding import Finding, FindingStatusEnum, SeverityEnum
 from backend.app.models.scan import (
     FileCoverageSummary,
-    LanguageStats,
-    ModuleProgress,
     ModuleStatusEnum,
     RiskScoreBreakdown,
     Scan,

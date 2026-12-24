@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from backend.app.models.scan import Scan, ScanSummary
 from backend.app.models.finding import Finding
 from backend.app.models.dast import DastScanResult
-from backend.app.models.governance import GovernanceEvaluationResult, SourceCodeAiRisk
+from backend.app.models.governance import SourceCodeAiRisk
 from backend.app.models.ai_review import AiReviewSummary
 
 

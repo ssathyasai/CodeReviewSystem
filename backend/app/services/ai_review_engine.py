@@ -1079,12 +1079,3 @@ Respond ONLY with valid JSON with these exact keys:
             SuggestionSourceEnum.MANUAL_REVIEW_REQUIRED.value,
             False,
         )
-
-    @classmethod
-    def _craft_patch_and_explanation(cls, finding: Finding, orig_code: str) -> Tuple[str, str, str, str]:
-        """Legacy compatibility wrapper returning language-aware guidance without fake cross-language code."""
-        lang, fw = detect_language_and_framework(finding.file_path or "", orig_code)
-        _, sug, exp, root, safety, _, manual, _, _ = cls._craft_language_aware_rule_patch(
-            finding, orig_code, {"language": lang, "framework": fw}, orig_code
-        )
-        return sug or "", exp, root, safety if sug is not None else f"{safety} ({manual})"

@@ -265,76 +265,12 @@ export interface AiReviewSummary {
   generated_at: string;
 }
 
-export interface DastAlert {
-  id: string;
-  plugin_id?: string;
-  alert_name: string;
-  risk: 'HIGH' | 'MEDIUM' | 'LOW' | 'INFORMATIONAL';
-  confidence: string;
-  url: string;
-  param?: string;
-  attack_vector?: string;
-  evidence?: string;
-  description: string;
-  solution: string;
-  cwe_id?: string;
-}
-
 export interface DastEndpoint {
   url: string;
   method: string;
   status_code?: number;
   response_time_ms?: number;
   alerts_count: number;
-}
-
-export interface DastResult {
-  scan_id: string;
-  target_url: string;
-  is_authorized: boolean;
-  status: string;
-  reason?: string;
-  spider_endpoints_found: number;
-  endpoints: DastEndpoint[];
-  alerts: DastAlert[];
-  total_alerts: number;
-  high_count: number;
-  medium_count: number;
-  low_count: number;
-  info_count: number;
-  scan_duration_seconds: number;
-  missing_security_headers: string[];
-}
-
-export interface GovernanceViolation {
-  rule_id: string;
-  rule_name: string;
-  category: string;
-  decision: 'ALLOW' | 'WARN' | 'BLOCK';
-  severity: string;
-  evidence_snippet: string;
-  explanation: string;
-}
-
-export interface SensitiveEntityMatch {
-  entity_type: string;
-  start_pos: number;
-  end_pos: number;
-  redacted_value: string;
-  matched_value_masked: string;
-}
-
-export interface GovernanceEvalResult {
-  decision: 'ALLOW' | 'WARN' | 'BLOCK';
-  violations: GovernanceViolation[];
-  detected_entities: SensitiveEntityMatch[];
-  sanitized_prompt?: string;
-  sanitized_response?: string;
-  risk_score: number;
-  prompt_injection_detected: boolean;
-  secrets_detected: boolean;
-  evaluation_time_ms: number;
-  timestamp: string;
 }
 
 export interface GovernanceAuditEvent {
@@ -346,22 +282,6 @@ export interface GovernanceAuditEvent {
   violations_count: number;
   sanitized_input_preview?: string;
   timestamp: string;
-}
-
-export interface DashboardMetrics {
-  total_scans: number;
-  completed_scans: number;
-  running_scans: number;
-  total_vulnerabilities: number;
-  critical_count: number;
-  high_count: number;
-  medium_count: number;
-  low_count: number;
-  projects_analyzed: number;
-  severity_distribution: { name: string; value: number; color: string }[];
-  findings_by_language: { language: string; files: number }[];
-  vulnerability_trends: { scan_id: string; project: string; critical: number; high: number; medium: number; total: number }[];
-  recent_scans: Scan[];
 }
 
 export interface FileNode {

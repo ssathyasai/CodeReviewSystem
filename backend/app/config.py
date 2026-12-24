@@ -1,7 +1,7 @@
 import os
 import secrets
 from pathlib import Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from dotenv import load_dotenv
 
 load_dotenv()

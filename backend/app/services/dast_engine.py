@@ -4,7 +4,7 @@ import logging
 import socket
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -13,7 +13,6 @@ from backend.app.models.dast import DastAlert, DastEndpoint, DastRiskLevel, Dast
 from backend.app.models.finding import (
     Finding,
     FindingCategoryEnum,
-    FindingStatusEnum,
     ScannerTypeEnum,
     SeverityEnum,
 )

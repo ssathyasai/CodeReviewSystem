@@ -102,36 +102,6 @@ export function getMonacoLanguage(filePath?: string): string {
   return 'plaintext';
 }
 
-export function mapOwaspCategory(finding: Finding): string {
-  const cat = (finding.category || '').toLowerCase();
-  const cwes = (finding.cwe_ids || []).join(',');
-  if (cat.includes('injection') || cwes.includes('CWE-89') || cwes.includes('CWE-78') || cwes.includes('CWE-79')) {
-    return 'A03:2021 – Injection';
-  }
-  if (cat.includes('access control') || cwes.includes('CWE-22') || cwes.includes('CWE-639')) {
-    return 'A01:2021 – Broken Access Control';
-  }
-  if (cat.includes('sensitive') || cat.includes('crypto') || cwes.includes('CWE-798') || cwes.includes('CWE-327')) {
-    return 'A02:2021 – Cryptographic Failures';
-  }
-  if (cat.includes('dependency') || cwes.includes('CWE-1395')) {
-    return 'A06:2021 – Vulnerable & Outdated Components';
-  }
-  if (cat.includes('ssrf') || cwes.includes('CWE-918')) {
-    return 'A10:2021 – Server-Side Request Forgery';
-  }
-  if (cat.includes('deserialization') || cwes.includes('CWE-502')) {
-    return 'A08:2021 – Software & Data Integrity Failures';
-  }
-  if (cat.includes('misconfig') || cwes.includes('CWE-489')) {
-    return 'A05:2021 – Security Misconfiguration';
-  }
-  if (cat.includes('ai') || cat.includes('llm')) {
-    return 'OWASP LLM Top 10';
-  }
-  return 'General Security Control';
-}
-
 export function getSastSubgroup(finding: Finding): 'Secret Detection' | 'Dependency Analysis' | 'Security Rules' {
   const scanner = (finding.scanner || '').toLowerCase();
   const rule = (finding.rule_id || '').toUpperCase();

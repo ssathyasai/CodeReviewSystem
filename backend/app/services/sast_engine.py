@@ -14,7 +14,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from backend.app.models.finding import (
     Finding,
     FindingCategoryEnum,
-    FindingStatusEnum,
     ScannerTypeEnum,
     SeverityEnum,
 )
@@ -650,11 +649,6 @@ class SastEngine:
         return deduped, coverage, module_meta
 
     @classmethod
-    def _run_bandit(cls, workspace_path: Path, scan_id: str) -> List[Finding]:
-        findings, _ = cls._run_bandit_with_status(workspace_path, scan_id)
-        return findings
-
-    @classmethod
     def _run_bandit_with_status(cls, workspace_path: Path, scan_id: str) -> Tuple[List[Finding], Optional[str]]:
         findings = []
         error_msg: Optional[str] = None
@@ -797,11 +791,6 @@ class SastEngine:
             except Exception:
                 continue
             findings.extend(cls._scan_lines_for_patterns(raw_lines, rel_path, scan_id, applicable_rules))
-        return findings
-
-    @classmethod
-    def _run_dependency_scanner(cls, workspace_path: Path, scan_id: str) -> List[Finding]:
-        findings, _ = cls._run_dependency_scanner_with_stats(workspace_path, scan_id)
         return findings
 
     @classmethod

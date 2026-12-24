@@ -3,11 +3,9 @@ import type {
   AiReviewItem,
   AiReviewSummary,
   AuthResponse,
-  DashboardMetrics,
   Finding,
   FindingStatus,
   GovernanceAuditEvent,
-  GovernanceEvalResult,
   RemediationResponse,
   Scan,
   ScanArtifacts,
@@ -113,14 +111,9 @@ export const ApiService = {
     return res.data;
   },
 
-  // System Health & Metrics
+  // System Health
   async getHealth() {
     const res = await api.get('/health');
-    return res.data;
-  },
-
-  async getMetrics(): Promise<DashboardMetrics> {
-    const res = await api.get('/metrics');
     return res.data;
   },
 
@@ -177,11 +170,6 @@ export const ApiService = {
     return res.data;
   },
 
-  async cancelScan(scanId: string) {
-    const res = await api.post(`/scans/${scanId}/cancel`);
-    return res.data;
-  },
-
   async deleteScan(scanId: string): Promise<{ status: string; deleted_scan_id: string }> {
     const res = await api.delete(`/scans/${scanId}`);
     return res.data;
@@ -200,11 +188,6 @@ export const ApiService = {
     filters?: { severity?: string; category?: string; scanner?: string; status?: string; search?: string }
   ): Promise<{ scan_id: string; total: number; findings: Finding[] }> {
     const res = await api.get(`/scans/${scanId}/findings`, { params: filters });
-    return res.data;
-  },
-
-  async getAllFindings(filters?: { severity?: string; status?: string; search?: string; limit?: number }): Promise<{ total: number; findings: Finding[] }> {
-    const res = await api.get('/findings', { params: filters });
     return res.data;
   },
 
@@ -266,12 +249,6 @@ export const ApiService = {
     return res.data;
   },
 
-  async downloadOriginalZip(scanId: string, projectName?: string) {
-    const res = await api.get(`/scans/${scanId}/download-original`, { responseType: 'blob' });
-    const safeName = (projectName || scanId).replace(/[^a-zA-Z0-9_-]/g, '_');
-    triggerBlobDownload(res.data, `${safeName}_original.zip`);
-  },
-
   async downloadPatchFile(scanId: string, projectName?: string) {
     const res = await api.get(`/scans/${scanId}/download-patch`, { responseType: 'blob' });
     const safeName = (projectName || scanId).replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -290,39 +267,12 @@ export const ApiService = {
   },
 
   // LLM Governance
-  async evaluateGovernance(promptText?: string, responseText?: string, enforceBlocking: boolean = true): Promise<GovernanceEvalResult> {
-    const res = await api.post('/governance/evaluate', {
-      prompt_text: promptText,
-      response_text: responseText,
-      enforce_blocking: enforceBlocking,
-    });
-    return res.data;
-  },
-
-  async listGovernancePolicies() {
-    const res = await api.get('/governance/policies');
-    return res.data;
-  },
-
   async listGovernanceAuditEvents(): Promise<{ total: number; events: GovernanceAuditEvent[] }> {
     const res = await api.get('/governance/events');
     return res.data;
   },
 
   // Reports
-  getReportPdfUrl(scanId: string) {
-    return `${API_BASE_URL}/api/scans/${scanId}/report?format=pdf`;
-  },
-
-  getReportJsonUrl(scanId: string) {
-    return `${API_BASE_URL}/api/scans/${scanId}/report?format=json`;
-  },
-
-  async getReportJson(scanId: string) {
-    const res = await api.get(`/scans/${scanId}/report`, { params: { format: 'json' } });
-    return res.data;
-  },
-
   async downloadReportPdf(scanId: string, projectName?: string) {
     const res = await api.get(`/scans/${scanId}/report`, {
       params: { format: 'pdf' },
@@ -347,11 +297,6 @@ export const ApiService = {
     payload?: { finding_ids?: string[]; recommendation_ids?: string[] }
   ): Promise<RemediationResponse> {
     const res = await api.post(`/scans/${scanId}/remediate`, payload || {});
-    return res.data;
-  },
-
-  async getRemediationHistory(scanId: string) {
-    const res = await api.get(`/scans/${scanId}/remediate/history`);
     return res.data;
   },
 

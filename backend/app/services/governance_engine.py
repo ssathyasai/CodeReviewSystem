@@ -4,7 +4,6 @@ import os
 import re
 import time
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -13,7 +12,6 @@ from backend.app.db.mongo import db
 from backend.app.models.finding import (
     Finding,
     FindingCategoryEnum,
-    FindingStatusEnum,
     ScannerTypeEnum,
     SeverityEnum,
 )
@@ -24,7 +22,6 @@ from backend.app.models.governance import (
     GovernanceIntegrationMatch,
     GovernanceSourceSummary,
     PolicyDecisionEnum,
-    PolicyRule,
     PolicyViolation,
     RiskCategoryEnum,
     SensitiveEntityMatch,

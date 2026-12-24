@@ -164,12 +164,3 @@ class GitHubScanRequest(BaseModel):
     enable_dast: bool = False
     enable_governance: bool = True
     enable_ai_review: bool = True
-
-
-class ScanFilterParams(BaseModel):
-    severity: Optional[str] = None
-    category: Optional[str] = None
-    language: Optional[str] = None
-    scanner: Optional[str] = None
-    status: Optional[str] = None
-    search: Optional[str] = None

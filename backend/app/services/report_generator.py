@@ -1,4 +1,3 @@
-import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,7 +11,6 @@ from reportlab.lib.units import inch
 from reportlab.platypus import (
     HRFlowable,
     KeepTogether,
-    PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,

@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 
 from backend.app.config import settings
 from backend.app.db.mongo import db
@@ -17,17 +17,14 @@ from backend.app.models.finding import Finding, FindingStatusEnum
 from backend.app.models.governance import (
     GovernanceEvaluationRequest,
     GovernanceEvaluationResult,
-    PolicyRule,
 )
 from backend.app.models.scan import (
     GitHubScanRequest,
     InputTypeEnum,
-    ModuleProgress,
     ModuleStatusEnum,
     Scan,
     ScanModulesConfig,
     ScanStatusEnum,
-    ScanSummary,
 )
 from backend.app.models.user import (
     AuthTokenResponse,
